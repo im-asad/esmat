@@ -3,7 +3,7 @@
   "schedules": {
     "appointment-check-dispatch": {
       "path": "/api/cron/enqueue",
-      "schedule": "*/10 * * * *",
+      "schedule": "*/20 * * * *",
       "requestMethod": "GET"
     }
   }

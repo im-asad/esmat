@@ -15,7 +15,7 @@ This repository contains a Vercel-ready admin MVP for managing customer requests
 - SMTP configuration is in `.env.example`; admin recipients are configurable with `ADMIN_EMAILS`.
 - `src/appointments/page-monitor.mjs` classifies appointment-page HTML and emails admins through Nodemailer when the known no-appointments message is absent or appointment controls appear. It deduplicates identical alerts for the lifetime of the running process and does not include page text or customer identity in the email.
 - The initial sign-in uses one shared admin password. Add an identity provider and per-user access controls before inviting multiple staff members.
-- Vercel Schedules calls `/api/cron/enqueue` every ten minutes and queues up to 25 due requests per run. Set `CRON_SECRET` to authenticate the scheduled request.
+- Vercel Schedules calls `/api/cron/enqueue` every twenty minutes and queues up to 25 due requests per run. The cadence is longer than Schedules' maximum 15-minute jitter window. Set `CRON_SECRET` to authenticate the scheduled request.
 
 ## Supabase database setup
 
