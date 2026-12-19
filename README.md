@@ -1,6 +1,6 @@
 # Appointment request workspace
 
-This repository contains a Vercel-ready admin MVP for managing customer requests for Barcelona immigration appointments. It supports encrypted request storage and a reusable page-change email detector. A live appointment watcher is not connected yet, and staff complete any booking on the official portal.
+This repository contains a Vercel-ready admin MVP for managing customer requests for Barcelona immigration appointments. It supports encrypted request storage, a scheduled queueing endpoint, and a reusable page-change email detector. The scheduled endpoint is not yet connected to a portal checker; staff complete any booking on the official portal.
 
 ## Current foundation
 
@@ -15,15 +15,19 @@ This repository contains a Vercel-ready admin MVP for managing customer requests
 - SMTP configuration is in `.env.example`; admin recipients are configurable with `ADMIN_EMAILS`.
 - `src/appointments/page-monitor.mjs` classifies appointment-page HTML and emails admins through Nodemailer when the known no-appointments message is absent or appointment controls appear. It deduplicates identical alerts for the lifetime of the running process and does not include page text or customer identity in the email.
 - The initial sign-in uses one shared admin password. Add an identity provider and per-user access controls before inviting multiple staff members.
+- Vercel Schedules calls `/api/cron/enqueue` every ten minutes and queues up to 25 due requests per run. Set `CRON_SECRET` to authenticate the scheduled request.
 
-## Local setup
+## Supabase database setup
 
-1. Copy `.env.example` to `.env` and set `DATABASE_URL` and SMTP credentials.
-2. Install workspace dependencies with `pnpm install`.
-3. Generate the Prisma client with `pnpm db:generate`.
-4. Apply the schema to a development database with `pnpm db:push`.
+1. Create a Supabase project and open its **Connect** panel.
+2. Set `DATABASE_URL` to the **Transaction pooler** connection string (port `6543`) and add `pgbouncer=true` to the query parameters. This is the runtime connection for Vercel functions.
+3. Set `DIRECT_URL` to the **Session pooler** connection string (port `5432`), or the direct connection if your network supports IPv6. Prisma uses this for schema operations.
+4. Copy `.env.example` to `.env`, fill in both URLs and SMTP credentials, then install dependencies with `pnpm install`.
+5. Generate Prisma Client with `pnpm db:generate` and apply the schema to the development project with `pnpm db:push`.
 
-`db:push` is intended for development. Use reviewed migrations for production.
+If you keep a local PostgreSQL database for development, set both `DATABASE_URL` and `DIRECT_URL` to that local connection string. Never set the browser to connect directly to Postgres; the Next.js server uses Prisma for database access.
+
+`db:push` is intended for development. Use reviewed migrations for production. Supabase's dashboard provides the exact host and username; don't construct the pooler hostname manually. Percent-encode reserved characters in the database password.
 
 ## Vercel deployment
 
@@ -31,9 +35,11 @@ Deploy this repository as a Next.js project with the repository root as the proj
 
 Set these project environment variables in Vercel before the first deployment:
 
-- `DATABASE_URL`: managed PostgreSQL URL (use the provider's pooled URL for runtime access).
+- `DATABASE_URL`: Supabase transaction pooler URL (port `6543`) with `pgbouncer=true`.
+- `DIRECT_URL`: Supabase session pooler URL (port `5432`) or direct URL for Prisma schema operations.
 - `ADMIN_PASSWORD`: long random password for the initial single-admin sign-in.
 - `ADMIN_SESSION_SECRET`: at least 32 random characters used to sign the HttpOnly session cookie.
+- `CRON_SECRET`: random header-safe value used to authorize the scheduled queue endpoint.
 - `DATA_ENCRYPTION_KEY`: base64 encoding of exactly 32 random bytes (for example, generate locally with `openssl rand -base64 32`). Keep a secure backup; changing it makes existing customer records unreadable.
 - `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `MAIL_FROM`, and `ADMIN_EMAILS` for review alerts.
 
@@ -45,4 +51,4 @@ The screenshots show the fingerprinting flow and an availability message that sa
 
 Before adding an availability integration, confirm the exact Barcelona procedure and whether an official API or permitted integration exists. This schema intentionally has no fields for portal passwords, session cookies, CAPTCHA tokens, or automated booking credentials.
 
-The monitor is a page-analysis and notification component, not a live watcher: a future permitted integration must supply the rendered page HTML to `createAppointmentPageMonitor`. The local `appointments-page.html` capture is the current no-availability reference and is intentionally ignored by Git because it contains customer identity and session-specific page data. Unknown page states and calendar/date/slot controls trigger a review email; the monitor never clicks booking controls.
+The monitor is a page-analysis and notification component, not a live portal checker: a future permitted integration must supply the rendered page HTML to `createAppointmentPageMonitor`. The local `appointments-page.html` capture is the current no-availability reference and is intentionally ignored by Git because it contains customer identity and session-specific page data. Unknown page states and calendar/date/slot controls trigger a review email; the monitor never clicks booking controls. The Vercel schedule currently queues work only; no consumer is connected yet.

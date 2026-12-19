@@ -1,0 +1,10 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "schedules": {
+    "appointment-check-dispatch": {
+      "path": "/api/cron/enqueue",
+      "schedule": "*/10 * * * *",
+      "requestMethod": "GET"
+    }
+  }
+}
