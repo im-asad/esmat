@@ -23,11 +23,13 @@ This repository contains a Vercel-ready admin MVP for managing customer requests
 2. Set `DATABASE_URL` to the **Transaction pooler** connection string (port `6543`) and add `pgbouncer=true` to the query parameters. This is the runtime connection for Vercel functions.
 3. Set `DIRECT_URL` to the **Session pooler** connection string (port `5432`), or the direct connection if your network supports IPv6. Prisma uses this for schema operations.
 4. Copy `.env.example` to `.env`, fill in both URLs and SMTP credentials, then install dependencies with `pnpm install`.
-5. Generate Prisma Client with `pnpm db:generate` and apply the schema to the development project with `pnpm db:push`.
+5. Generate Prisma Client with `pnpm db:generate` and apply checked-in migrations to the development project with `pnpm db:migrate`.
 
 If you keep a local PostgreSQL database for development, set both `DATABASE_URL` and `DIRECT_URL` to that local connection string. Never set the browser to connect directly to Postgres; the Next.js server uses Prisma for database access.
 
-`db:push` is intended for development. Use reviewed migrations for production. Supabase's dashboard provides the exact host and username; don't construct the pooler hostname manually. Percent-encode reserved characters in the database password.
+The initial schema is captured in `prisma/migrations/20261219000000_initial`. For each schema change, create a named migration with `pnpm db:migrate --name describe_change`, review the generated SQL, and commit it with the Prisma schema. Before deploying a release, apply pending migrations to the target database with `pnpm db:migrate:deploy`; this command does not create migrations or require a shadow database. Do not run `db:push` against production.
+
+If the Supabase database already has tables created with `db:push`, do not run the initial migration blindly: Prisma will report that the tables already exist. Verify the live schema matches the initial migration, then baseline that database with `pnpm exec prisma migrate resolve --applied 20261219000000_initial`. Supabase's dashboard provides the exact host and username; don't construct the pooler hostname manually. Percent-encode reserved characters in the database password.
 
 ## Vercel deployment
 
