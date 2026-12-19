@@ -1,0 +1,93 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum RequestStatus {
+  ACTIVE
+  PAUSED
+  MATCH_FOUND
+  CLOSED
+}
+
+enum NotificationStatus {
+  PENDING
+  SENT
+  FAILED
+}
+
+model Organization {
+  id        String           @id @default(cuid())
+  key       String           @unique @default("default")
+  name      String
+  createdAt DateTime         @default(now())
+  updatedAt DateTime         @updatedAt
+  users     AdminUser[]
+  requests  AppointmentRequest[]
+}
+
+model AdminUser {
+  id             String       @id @default(cuid())
+  organizationId String
+  email          String
+  displayName    String?
+  createdAt      DateTime     @default(now())
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@unique([organizationId, email])
+  @@index([organizationId])
+}
+
+// Store identifying fields only as authenticated ciphertext. Encrypt/decrypt
+// in the application using a managed key; never put the raw NIE in logs.
+model AppointmentRequest {
+  id                    String        @id @default(cuid())
+  organizationId        String
+  customerNameCiphertext String
+  nieCiphertext          String
+  nationalityCiphertext  String
+  emailCiphertext        String
+  provinceCode           String        @default("8")
+  procedureCode          String?
+  procedureLabel         String
+  status                 RequestStatus @default(ACTIVE)
+  createdAt              DateTime      @default(now())
+  updatedAt              DateTime      @updatedAt
+  organization           Organization  @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  observations           AvailabilityObservation[]
+
+  @@index([organizationId, status, createdAt])
+  @@index([provinceCode, procedureCode, status])
+}
+
+// Records observations made through an approved/manual source; never stores
+// portal session cookies, CAPTCHA tokens, or booking credentials.
+model AvailabilityObservation {
+  id            String             @id @default(cuid())
+  requestId     String
+  observedAt    DateTime           @default(now())
+  availability  String
+  appointmentAt DateTime?
+  source        String             @default("manual")
+  request       AppointmentRequest @relation(fields: [requestId], references: [id], onDelete: Cascade)
+  notification  AdminNotification?
+
+  @@index([requestId, observedAt])
+}
+
+model AdminNotification {
+  id             String                  @id @default(cuid())
+  observationId  String                  @unique
+  recipient      String
+  status         NotificationStatus      @default(PENDING)
+  sentAt         DateTime?
+  errorCode      String?
+  createdAt      DateTime                @default(now())
+  observation    AvailabilityObservation @relation(fields: [observationId], references: [id], onDelete: Cascade)
+
+  @@index([status, createdAt])
+}

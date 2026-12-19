@@ -1,0 +1,139 @@
+'use client';
+
+import { FormEvent, useCallback, useEffect, useState } from 'react';
+
+type RequestRecord = {
+  id: string;
+  customerName: string;
+  nie: string;
+  nationality: string;
+  email: string;
+  procedureLabel: string;
+  status: 'ACTIVE' | 'PAUSED' | 'MATCH_FOUND' | 'CLOSED';
+  createdAt: string;
+};
+
+const statusLabel: Record<RequestRecord['status'], string> = {
+  ACTIVE: 'Active', PAUSED: 'Paused', MATCH_FOUND: 'Review needed', CLOSED: 'Closed',
+};
+
+export default function Dashboard() {
+  const [authorized, setAuthorized] = useState(false);
+  const [rows, setRows] = useState<RequestRecord[]>([]);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  const refresh = useCallback(async () => {
+    const response = await fetch('/api/requests', { cache: 'no-store' });
+    if (response.status === 401) { setAuthorized(false); return; }
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || 'Could not load requests');
+    setRows(data.requests);
+    setAuthorized(true);
+  }, []);
+
+  useEffect(() => { void refresh().catch((e) => setError(e.message)); }, [refresh]);
+
+  async function login(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault(); setBusy(true); setError('');
+    const form = new FormData(event.currentTarget);
+    const response = await fetch('/api/login', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ password: form.get('password') }),
+    });
+    setBusy(false);
+    if (!response.ok) { setError('The password was not accepted.'); return; }
+    await refresh();
+  }
+
+  async function createRequest(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault(); setBusy(true); setError('');
+    const formElement = event.currentTarget;
+    const form = new FormData(formElement);
+    const payload = {
+      customerName: form.get('customerName'),
+      nie: form.get('nie'),
+      nationality: form.get('nationality'),
+      email: form.get('email'),
+      procedureLabel: form.get('procedureLabel'),
+    };
+    const response = await fetch('/api/requests', {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload),
+    });
+    const result = await response.json();
+    setBusy(false);
+    if (!response.ok) { setError(result.error || 'Could not save request'); return; }
+    formElement.reset();
+    await refresh();
+  }
+
+  async function updateStatus(id: string, status: RequestRecord['status']) {
+    const response = await fetch('/api/requests', {
+      method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id, status }),
+    });
+    if (!response.ok) { setError('Could not update request'); return; }
+    await refresh();
+  }
+
+  async function logout() {
+    await fetch('/api/logout', { method: 'POST' });
+    setAuthorized(false); setRows([]);
+  }
+
+  if (!authorized) return <main className="login-wrap">
+    <section className="login-card">
+      <div className="eyebrow">BARCELONA · CITA PREVIA</div>
+      <h1>Admin workspace</h1>
+      <p>Sign in to manage appointment requests.</p>
+      <form onSubmit={login} className="stack">
+        <label>Admin password<input name="password" type="password" autoComplete="current-password" required /></label>
+        <button disabled={busy}>{busy ? 'Signing in…' : 'Sign in'}</button>
+      </form>
+      {error && <p className="error" role="alert">{error}</p>}
+    </section>
+  </main>;
+
+  return <main className="shell">
+    <header className="topbar">
+      <div><div className="eyebrow">BARCELONA · IMMIGRATION APPOINTMENTS</div><h1>Request desk</h1></div>
+      <button className="secondary" onClick={logout}>Sign out</button>
+    </header>
+    <section className="notice">
+      <strong>Manual review mode</strong>
+      <span>Requests are stored securely. Availability checking and booking are not connected; staff complete booking on the official portal.</span>
+    </section>
+    <div className="columns">
+      <section className="panel">
+        <div className="panel-heading"><div><div className="eyebrow">NEW CUSTOMER</div><h2>Add request</h2></div></div>
+        <form className="stack" onSubmit={createRequest}>
+          <label>Full name<input name="customerName" required maxLength={250} autoComplete="off" /></label>
+          <label>NIE<input name="nie" required maxLength={250} autoComplete="off" /></label>
+          <label>Nationality<input name="nationality" required maxLength={250} autoComplete="off" /></label>
+          <label>Customer email<input name="email" type="email" required maxLength={250} autoComplete="off" /></label>
+          <label>Procedure<select name="procedureLabel" defaultValue="PRESENTACIÓN DE DOCUMENTOS">
+            <option>PRESENTACIÓN DE DOCUMENTOS</option>
+            <option>POLICÍA–TOMA DE HUELLAS</option>
+            <option>Other / verify with customer</option>
+          </select></label>
+          <button disabled={busy}>{busy ? 'Saving…' : 'Save request'}</button>
+          <small>Enter identity details as provided by the customer. They must match the official document.</small>
+        </form>
+        {error && <p className="error" role="alert">{error}</p>}
+      </section>
+      <section className="panel requests-panel">
+        <div className="panel-heading"><div><div className="eyebrow">CUSTOMER QUEUE</div><h2>{rows.length} requests</h2></div><button className="secondary" onClick={() => void refresh()}>Refresh</button></div>
+        {rows.length === 0 ? <div className="empty">No requests yet. Add the first customer to get started.</div> :
+          <div className="table-wrap"><table><thead><tr><th>Customer</th><th>Identity</th><th>Procedure</th><th>Status</th><th>Manage</th></tr></thead>
+            <tbody>{rows.map((row) => <tr key={row.id}>
+              <td><strong>{row.customerName}</strong><small>{row.email}</small></td>
+              <td><span>{row.nie}</span><small>{row.nationality}</small></td>
+              <td>{row.procedureLabel}</td>
+              <td><span className={`status status-${row.status.toLowerCase()}`}>{statusLabel[row.status]}</span></td>
+              <td><select aria-label={`Update status for ${row.customerName}`} value={row.status} onChange={(event) => void updateStatus(row.id, event.target.value as RequestRecord['status'])}>
+                <option value="ACTIVE">Active</option><option value="PAUSED">Paused</option><option value="MATCH_FOUND">Review needed</option><option value="CLOSED">Closed</option>
+              </select></td>
+            </tr>)}</tbody></table></div>}
+      </section>
+    </div>
+  </main>;
+}

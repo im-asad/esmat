@@ -1,0 +1,17 @@
+node_modules/
+.pnpm-store/
+.next/
+dist/
+build/
+.turbo/
+*.log
+.env
+.env.local
+.env.*.local
+.DS_Store
+playwright-report/
+test-results/
+/screenshots/
+# Raw portal captures can contain customer identity and session-specific data.
+/appointments-page.html
+prisma/dev.db
