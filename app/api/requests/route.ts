@@ -18,7 +18,10 @@ function requestFailure(error: unknown) {
   const code = typeof error === 'object' && error !== null
     ? String((error as { code?: unknown; errorCode?: unknown }).code ?? (error as { errorCode?: unknown }).errorCode ?? '')
     : '';
-  if (code === 'P1001' || code === 'P1002') {
+  const message = error instanceof Error ? error.message : '';
+  const errorName = error instanceof Error ? error.name : 'UnknownError';
+  console.error('[api/requests] GET failed', { errorName, code: code || undefined });
+  if (code === 'P1001' || code === 'P1002' || code === 'P1003') {
     return NextResponse.json(
       { error: 'Database unavailable. Start local Supabase or check the database URLs.' },
       { status: 503, headers: { 'Cache-Control': 'no-store' } },
@@ -28,6 +31,12 @@ function requestFailure(error: unknown) {
     return NextResponse.json(
       { error: 'Database schema is not up to date. Apply the Prisma migrations.' },
       { status: 503, headers: { 'Cache-Control': 'no-store' } },
+    );
+  }
+  if (/DATA_ENCRYPTION_KEY|authenticate data|authentication tag/i.test(message)) {
+    return NextResponse.json(
+      { error: 'Saved request data could not be decrypted. Check that DATA_ENCRYPTION_KEY matches the key used when the records were stored.' },
+      { status: 500, headers: { 'Cache-Control': 'no-store' } },
     );
   }
   return NextResponse.json(
