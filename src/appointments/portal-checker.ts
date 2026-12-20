@@ -3,7 +3,7 @@ import puppeteer, { type Page } from 'puppeteer-core';
 import { classifyAppointmentPage, sendAppointmentReviewEmail } from './page-monitor.mjs';
 import { decrypt } from '@/server/crypto';
 import { db } from '@/server/db';
-import { safeBrowserStartupDetail, safeWorkerErrorReason } from './error-reason';
+import { safeBrowserStartupDetail, safeWorkerErrorDetail, safeWorkerErrorReason } from './error-reason';
 
 const BASE_URL = process.env.ICP_BASE_URL || 'https://icp.administracionelectronica.gob.es/icpplustieb';
 const TIMEOUT_MS = 25_000;
@@ -257,7 +257,9 @@ export async function checkPortalAppointment(request: CheckRequest): Promise<Che
         phase,
         errorName: typeof candidate?.name === 'string' ? candidate.name : 'UnknownError',
         errorCode: typeof candidate?.code === 'string' ? candidate.code : undefined,
-        ...(phase.includes('chromium') || phase === 'create-browser-page' ? { detail: safeBrowserStartupDetail(error) } : {}),
+        detail: (phase.includes('chromium') || phase === 'create-browser-page')
+          ? safeBrowserStartupDetail(error) ?? safeWorkerErrorDetail(error)
+          : safeWorkerErrorDetail(error),
       });
     }
     const fingerprint = state;
