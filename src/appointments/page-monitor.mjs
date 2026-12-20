@@ -67,23 +67,7 @@ export function createAppointmentPageMonitor({ sendAlert }) {
 }
 
 export async function sendAppointmentReviewEmail({ state, fingerprint, requestId }) {
-  const recipients = (process.env.ADMIN_EMAILS ?? '')
-    .split(',')
-    .map((address) => address.trim())
-    .filter(Boolean);
-
-  if (!recipients.length) throw new Error('ADMIN_EMAILS must contain at least one recipient');
-  for (const key of ['SMTP_HOST', 'SMTP_USER', 'SMTP_PASS', 'MAIL_FROM']) {
-    if (!process.env[key]) throw new Error(`${key} is required to send appointment review alerts`);
-  }
-
-  const port = Number(process.env.SMTP_PORT || 587);
-  const transporter = nodemailer.createTransport({
-    host: process.env.SMTP_HOST,
-    port,
-    secure: port === 465,
-    auth: { user: process.env.SMTP_USER, pass: process.env.SMTP_PASS },
-  });
+  const { recipients, transporter } = mailSetup();
 
   await transporter.sendMail({
     from: process.env.MAIL_FROM,
@@ -97,4 +81,69 @@ export async function sendAppointmentReviewEmail({ state, fingerprint, requestId
       'Please open the official portal and check how to proceed. The monitor did not complete an appointment booking.',
     ].join('\n\n'),
   });
+}
+
+/**
+ * @param {{
+ *   runId: string,
+ *   status: 'SUCCESS' | 'ATTENTION' | 'FAILED',
+ *   startedAt: Date,
+ *   finishedAt: Date,
+ *   enqueued: number,
+ *   remaining: number,
+ *   outcomes?: Array<{ status: string, state: string }>,
+ *   reason?: string,
+ * }} report
+ */
+export async function sendWorkerRunEmail({ runId, status, startedAt, finishedAt, enqueued, remaining, outcomes = [], reason }) {
+  const { recipients, transporter } = mailSetup();
+  const succeeded = outcomes.filter((item) => item.status === 'SUCCEEDED').length;
+  const needsReview = outcomes.filter((item) => item.status === 'NEEDS_REVIEW').length;
+  const reasons = outcomes.reduce((counts, item) => {
+    if (item.status !== 'SUCCEEDED') counts.set(item.state, (counts.get(item.state) ?? 0) + 1);
+    return counts;
+  }, new Map());
+  const reasonLines = [...reasons].map(([state, count]) => `- ${state}: ${count}`);
+  const subject = status === 'SUCCESS'
+    ? 'Appointment checker run completed'
+    : status === 'ATTENTION'
+      ? 'Appointment checker run needs review'
+      : 'Appointment checker run failed';
+
+  await transporter.sendMail({
+    from: process.env.MAIL_FROM,
+    to: recipients,
+    subject,
+    text: [
+      `Run reference: ${runId}`,
+      `Result: ${status}`,
+      `Started (UTC): ${startedAt.toISOString()}`,
+      `Finished (UTC): ${finishedAt.toISOString()}`,
+      `Tasks enqueued: ${enqueued}`,
+      `Tasks processed: ${outcomes.length}`,
+      `Checks completed: ${succeeded}`,
+      `Checks needing review: ${needsReview}`,
+      `Due requests remaining: ${remaining}`,
+      ...(reason ? [`Run failure reason: ${reason}`] : []),
+      ...(reasonLines.length ? ['Review reasons:', ...reasonLines] : []),
+      ...(outcomes.length === 0 ? ['No worker tasks were available in this run.'] : []),
+      'This report includes no customer identity or portal page content.',
+    ].join('\n'),
+  });
+}
+
+function mailSetup() {
+  const recipients = (process.env.ADMIN_EMAILS ?? '').split(',').map((address) => address.trim()).filter(Boolean);
+  if (!recipients.length) throw new Error('ADMIN_EMAILS is required');
+  for (const key of ['SMTP_HOST', 'SMTP_USER', 'SMTP_PASS', 'MAIL_FROM']) {
+    if (!process.env[key]) throw new Error(`${key} is required for email delivery`);
+  }
+  const port = Number(process.env.SMTP_PORT || 587);
+  const transporter = nodemailer.createTransport({
+    host: process.env.SMTP_HOST,
+    port,
+    secure: port === 465,
+    auth: { user: process.env.SMTP_USER, pass: process.env.SMTP_PASS },
+  });
+  return { recipients, transporter };
 }
