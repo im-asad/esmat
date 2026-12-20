@@ -40,6 +40,17 @@ const checkStateLabel: Record<string, string> = {
   'admin-email-failed': 'Admin email delivery failed',
 };
 
+function formatCheckState(state: string) {
+  if (checkStateLabel[state]) return checkStateLabel[state];
+  const marker = state.lastIndexOf('-at-');
+  if (marker > 0) {
+    const reason = state.slice(0, marker);
+    const phase = state.slice(marker + 4).replace(/-/g, ' ');
+    return `${checkStateLabel[reason] ?? reason.replace(/-/g, ' ')} · ${phase}`;
+  }
+  return 'Portal page needs review';
+}
+
 export default function Dashboard() {
   const [authorized, setAuthorized] = useState(false);
   const [rows, setRows] = useState<RequestRecord[]>([]);
@@ -155,7 +166,7 @@ export default function Dashboard() {
               <td><span>{row.nie}</span><small>{row.nationality}</small></td>
               <td>{row.procedureLabel}</td>
               <td><span className={`status status-${row.status.toLowerCase()}`}>{statusLabel[row.status]}</span>
-                <small>{row.lastCheckState ? (checkStateLabel[row.lastCheckState] || 'Portal page needs review') : row.lastTaskStatus === 'QUEUED' ? 'Check queued' : 'Not checked yet'}</small>
+                <small>{row.lastCheckState ? formatCheckState(row.lastCheckState) : row.lastTaskStatus === 'QUEUED' ? 'Check queued' : 'Not checked yet'}</small>
                 {row.lastCheckedAt && <small>Checked {new Date(row.lastCheckedAt).toLocaleString()}</small>}
               </td>
               <td><select aria-label={`Update status for ${row.customerName}`} value={row.status} onChange={(event) => void updateStatus(row.id, event.target.value as RequestRecord['status'])}>

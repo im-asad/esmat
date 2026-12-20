@@ -108,13 +108,19 @@ async function setInputValue(page: Page, idOrName: string, value: string) {
   if (!ok) throw new ReviewRequired('identity-field-not-found');
 }
 
-async function enterIdentity(page: Page, values: { name: string; nie: string; nationality: string }) {
+async function enterIdentity(
+  page: Page,
+  values: { name: string; nie: string; nationality: string },
+  setPhase: (phase: string) => void,
+) {
+  setPhase('verify-identity-page');
   await requireExpectedPage(page, 'N.I.E.');
   const nieKey = await findLabeledControl(page, /\bnie\b|n\.?i\.?e\.?|documento|txtidcitado/i, 'input:not([type="hidden"]):not([type="button"]):not([type="submit"])');
   const nameKey = await findLabeledControl(page, /nombre|apellidos/i, 'input:not([type="hidden"]):not([type="button"]):not([type="submit"])');
   const nationalityKey = await findLabeledControl(page, /nacionalidad|pais/i, 'select');
   if (!nieKey || !nameKey || !nationalityKey) throw new ReviewRequired('identity-fields-not-found');
 
+  setPhase('fill-identity-fields');
   await setInputValue(page, nieKey, values.nie);
   await setInputValue(page, nameKey, values.name);
   const wanted = normalized(values.nationality);
@@ -133,7 +139,9 @@ async function enterIdentity(page: Page, values: { name: string; nie: string; na
   }, { key: nationalityKey, target: wanted });
   if (!selected) throw new ReviewRequired('nationality-option-not-found');
 
+  setPhase('submit-identity');
   await clickAndWait(page, '#btnEnviar');
+  setPhase('validate-identity');
   const reviewButton = await page.$eval('#btnEnviar', (element) => {
     const control = element as HTMLInputElement | HTMLButtonElement;
     return control instanceof HTMLInputElement ? control.value : control.innerText;
@@ -143,7 +151,9 @@ async function enterIdentity(page: Page, values: { name: string; nie: string; na
   if (!review.includes(normalized(values.nie)) || !review.includes(normalized(values.name))) {
     throw new ReviewRequired('identity-review-mismatch');
   }
+  setPhase('request-appointment-page');
   await clickAndWait(page, '#btnEnviar');
+  setPhase('verify-appointment-page');
   await requireExpectedPage(page, 'Paso 1 de 5');
 }
 
@@ -183,12 +193,14 @@ async function recordAndNotify(requestId: string, state: string, fingerprint: st
 
 export async function checkPortalAppointment(request: CheckRequest): Promise<CheckResult> {
   let browser: Awaited<ReturnType<typeof puppeteer.launch>> | undefined;
+  let phase = 'decrypt-identity';
   try {
     const values = {
       name: decrypt(request.customerNameCiphertext),
       nie: decrypt(request.nieCiphertext),
       nationality: decrypt(request.nationalityCiphertext),
     };
+    phase = 'launch-browser';
     browser = await puppeteer.launch({
       args: await puppeteer.defaultArgs({ args: chromium.args, headless: 'shell' }),
       defaultViewport: { width: 1280, height: 800 },
@@ -199,7 +211,9 @@ export async function checkPortalAppointment(request: CheckRequest): Promise<Che
     page.setDefaultNavigationTimeout(TIMEOUT_MS);
     page.setDefaultTimeout(TIMEOUT_MS);
 
+    phase = 'open-province-page';
     await page.goto(`${BASE_URL.replace(/\/$/, '')}/index`, { waitUntil: 'domcontentloaded' });
+    phase = 'select-province';
     const provinceSelected = await page.evaluate((code) => {
       const select = Array.from(document.querySelectorAll('select')).find((item) => Array.from(item.options).some((option) => option.value.includes(`p=${code}`)));
       const option = select && Array.from(select.options).find((item) => item.value.includes(`p=${code}`));
@@ -209,25 +223,33 @@ export async function checkPortalAppointment(request: CheckRequest): Promise<Che
       return true;
     }, request.provinceCode);
     if (!provinceSelected) throw new ReviewRequired('province-option-not-found');
+    phase = 'submit-province';
     await clickAndWait(page, '#btnAceptar');
+    phase = 'select-procedure';
     await chooseProcedure(page, request.procedureLabel);
 
+    phase = 'verify-no-clave-page';
     await requireExpectedPage(page, 'Presentación sin Cl@ve');
+    phase = 'open-no-clave-flow';
     await clickAndWait(page, '#btnEntrar');
-    await enterIdentity(page, values);
+    await enterIdentity(page, values, (nextPhase) => { phase = nextPhase; });
 
+    phase = 'read-appointment-page';
     const html = await page.content();
+    phase = 'classify-appointment-page';
     const result = classifyAppointmentPage(html);
+    phase = 'record-appointment-observation';
     await recordAndNotify(request.id, result.state, result.fingerprint);
     if (result.shouldNotify) return { status: 'NEEDS_REVIEW', state: result.state };
     return { status: 'SUCCEEDED', state: result.state };
   } catch (error) {
-    const state = error instanceof ReviewRequired ? error.state : safeWorkerErrorReason(error);
+    const state = error instanceof ReviewRequired ? `${error.state}-at-${phase}` : safeWorkerErrorReason(error, phase);
     if (!(error instanceof ReviewRequired)) {
       const candidate = error as { name?: unknown; code?: unknown } | null;
       console.error('[appointment-checker] portal task needs review', {
         requestId: request.id,
         reason: state,
+        phase,
         errorName: typeof candidate?.name === 'string' ? candidate.name : 'UnknownError',
         errorCode: typeof candidate?.code === 'string' ? candidate.code : undefined,
       });

@@ -103,7 +103,7 @@ export async function sendWorkerRunEmail({ runId, status, startedAt, finishedAt,
     if (item.status !== 'SUCCEEDED') counts.set(item.state, (counts.get(item.state) ?? 0) + 1);
     return counts;
   }, new Map());
-  const reasonLines = [...reasons].map(([state, count]) => `- ${state}: ${count}`);
+  const reasonLines = [...reasons].map(([state, count]) => `- ${readableReason(state)}: ${count}`);
   const subject = status === 'SUCCESS'
     ? 'Appointment checker run completed'
     : status === 'ATTENTION'
@@ -130,6 +130,10 @@ export async function sendWorkerRunEmail({ runId, status, startedAt, finishedAt,
       'This report includes no customer identity or portal page content.',
     ].join('\n'),
   });
+}
+
+function readableReason(reason) {
+  return reason.replace(/-at-/g, ' during ').replace(/-/g, ' ');
 }
 
 function mailSetup() {

@@ -49,7 +49,7 @@ export async function GET(request: Request) {
         await finishWorkerTask(task.id, result.status, result.state);
         processed.push({ taskId: task.id, status: result.status, state: result.state });
       } catch (error) {
-        const reason = safeWorkerErrorReason(error);
+        const reason = safeWorkerErrorReason(error, 'worker-task-wrapper');
         console.error('[appointment-checker] task processing failed', { taskId: task.id, reason });
         await finishWorkerTask(task.id, 'NEEDS_REVIEW', reason);
         processed.push({ taskId: task.id, status: 'NEEDS_REVIEW', state: reason });
