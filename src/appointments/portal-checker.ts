@@ -3,7 +3,7 @@ import puppeteer, { type Page } from 'puppeteer-core';
 import { classifyAppointmentPage, sendAppointmentReviewEmail } from './page-monitor.mjs';
 import { decrypt } from '@/server/crypto';
 import { db } from '@/server/db';
-import { safeWorkerErrorReason } from './error-reason';
+import { safeBrowserStartupDetail, safeWorkerErrorReason } from './error-reason';
 
 const BASE_URL = process.env.ICP_BASE_URL || 'https://icp.administracionelectronica.gob.es/icpplustieb';
 const TIMEOUT_MS = 25_000;
@@ -200,13 +200,18 @@ export async function checkPortalAppointment(request: CheckRequest): Promise<Che
       nie: decrypt(request.nieCiphertext),
       nationality: decrypt(request.nationalityCiphertext),
     };
-    phase = 'launch-browser';
+    phase = 'extract-chromium-binary';
+    const executablePath = await chromium.executablePath();
+    phase = 'prepare-chromium-arguments';
+    const browserArgs = await puppeteer.defaultArgs({ args: chromium.args, headless: 'shell' });
+    phase = 'launch-chromium-process';
     browser = await puppeteer.launch({
-      args: await puppeteer.defaultArgs({ args: chromium.args, headless: 'shell' }),
+      args: browserArgs,
       defaultViewport: { width: 1280, height: 800 },
-      executablePath: await chromium.executablePath(),
+      executablePath,
       headless: 'shell',
     });
+    phase = 'create-browser-page';
     const page = await browser.newPage();
     page.setDefaultNavigationTimeout(TIMEOUT_MS);
     page.setDefaultTimeout(TIMEOUT_MS);
@@ -252,6 +257,7 @@ export async function checkPortalAppointment(request: CheckRequest): Promise<Che
         phase,
         errorName: typeof candidate?.name === 'string' ? candidate.name : 'UnknownError',
         errorCode: typeof candidate?.code === 'string' ? candidate.code : undefined,
+        ...(phase.includes('chromium') || phase === 'create-browser-page' ? { detail: safeBrowserStartupDetail(error) } : {}),
       });
     }
     const fingerprint = state;
