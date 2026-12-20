@@ -21,6 +21,10 @@ export async function GET() {
     where: { organizationId: org.id },
     orderBy: { createdAt: 'desc' },
     take: 500,
+    include: {
+      observations: { orderBy: { observedAt: 'desc' }, take: 1 },
+      workerTasks: { orderBy: { createdAt: 'desc' }, take: 1 },
+    },
   });
   return NextResponse.json({ requests: requests.map((r) => ({
     id: r.id,
@@ -31,6 +35,9 @@ export async function GET() {
     procedureLabel: r.procedureLabel,
     status: r.status,
     createdAt: r.createdAt,
+    lastCheckState: r.observations[0]?.availability.split(':', 1)[0] ?? null,
+    lastCheckedAt: r.observations[0]?.observedAt ?? null,
+    lastTaskStatus: r.workerTasks[0]?.status ?? null,
   })) }, { headers: { 'Cache-Control': 'no-store' } });
 }
 

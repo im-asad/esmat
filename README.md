@@ -1,6 +1,6 @@
 # Appointment request workspace
 
-This repository contains a Vercel-ready admin MVP for managing customer requests for Barcelona immigration appointments. It supports encrypted request storage, a scheduled queueing endpoint, and a reusable page-change email detector. The scheduled endpoint is not yet connected to a portal checker; staff complete any booking on the official portal.
+This repository contains a Vercel-ready admin workspace and scheduled appointment availability monitor for Barcelona. It stores customer identity fields encrypted, follows the user-confirmed portal steps in a headless browser, and emails the admin when the `/acCitar` screen may show availability or differs from the known no-appointments state. Appointment booking remains manual.
 
 ## Current foundation
 
@@ -13,9 +13,10 @@ This repository contains a Vercel-ready admin MVP for managing customer requests
 - The next page, `/acEntrada`, asks for the customer's NIE, full name, and nationality, then uses `#btnEnviar` (**Aceptar**) to continue. The portal warns that NIE, name/surnames, and nationality must exactly match the assigned citizen details or the appointment will not be honoured. The admin-entered values therefore need to be preserved exactly; avoid trimming, transliteration, or case conversion when submitting them. The request model stores these identity fields as ciphertext.
 - `/acValidarEntrada` is a review screen showing the identity associated with the appointment request. The next control is `#btnEnviar` (**Solicitar Cita**, `enviar('solicitud')`). Treat this as an explicit review checkpoint: compare the displayed details with the admin-entered record before continuing. The provided screenshot then shows an options page (request appointment, view/cancel appointments, exit); it does not show a selected date or a completed booking. Personal values visible in screenshots are not copied into project files.
 - SMTP configuration is in `.env.example`; admin recipients are configurable with `ADMIN_EMAILS`.
-- `src/appointments/page-monitor.mjs` classifies appointment-page HTML and emails admins through Nodemailer when the known no-appointments message is absent or appointment controls appear. It deduplicates identical alerts for the lifetime of the running process and does not include page text or customer identity in the email.
+- `src/appointments/portal-checker.ts` runs the browser flow from the province selector through `/acCitar`. It preserves the admin-entered name and NIE, selects nationality only by an exact visible option match, and checks the identity review screen before continuing. It does not solve CAPTCHA or book an appointment.
+- `src/appointments/page-monitor.mjs` classifies the final page. The known no-appointments message is recorded quietly; a page with possible appointment controls, a CAPTCHA/access check, or an unfamiliar page sends a Nodemailer review email. Alert emails contain a request reference and state only, not the page HTML or customer identity.
 - The initial sign-in uses one shared admin password. Add an identity provider and per-user access controls before inviting multiple staff members.
-- Vercel Schedules calls `/api/cron/enqueue` every twenty minutes and queues up to 25 due requests per run. The cadence is longer than Schedules' maximum 15-minute jitter window. Set `CRON_SECRET` to authenticate the scheduled request.
+- Vercel Schedules calls `/api/cron/enqueue` every twenty minutes. Each invocation queues and processes up to five browser tasks, sequentially, within the 300-second function limit. A request never gets a second queued task while one is already waiting or running. The current schedule intentionally uses a cadence longer than Schedules' maximum 15-minute jitter window. Set `CRON_SECRET` to authenticate the scheduled request.
 
 ## Supabase database setup
 
@@ -44,13 +45,12 @@ Set these project environment variables in Vercel before the first deployment:
 - `CRON_SECRET`: random header-safe value used to authorize the scheduled queue endpoint.
 - `DATA_ENCRYPTION_KEY`: base64 encoding of exactly 32 random bytes (for example, generate locally with `openssl rand -base64 32`). Keep a secure backup; changing it makes existing customer records unreadable.
 - `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `MAIL_FROM`, and `ADMIN_EMAILS` for review alerts.
+- `ICP_BASE_URL`: `https://icp.administracionelectronica.gob.es/icpplustieb` unless the official portal moves.
 
 The app uses Node.js API routes for Prisma and Nodemailer, not the Edge runtime. Apply schema changes to production through reviewed migrations; do not run `db:push` against production.
 
-## What is not established yet
+## Runtime limitations
 
-The screenshots show the fingerprinting flow and an availability message that says appointments are available only with Cl@ve PIN for that selected procedure at that time. They do not establish that all Barcelona document submission procedures share that restriction, nor do they identify the desired procedure code. The first navigation transition is user-confirmed; later page transitions still need to be mapped. The pasted proposal's proxy, CAPTCHA, endpoint, and timing claims have not been independently verified and are not implemented here.
+The worker uses Vercel Node.js functions with `puppeteer-core` and `@sparticuz/chromium`. Vercel's 300-second maximum function duration bounds each run to five serial browser checks; at a 20-minute schedule, more than five due requests carry over to later runs. With 100 active customers, a full pass takes at least about 6 hours 40 minutes before schedule jitter. Vercel's outbound IP may not be accepted by the government portal. If the portal refuses the connection, the worker marks the check for review and emails the admin; it does not use a proxy or bypass the portal's access controls. Verify the first live run in Vercel function logs and the admin inbox.
 
-Before adding an availability integration, confirm the exact Barcelona procedure and whether an official API or permitted integration exists. This schema intentionally has no fields for portal passwords, session cookies, CAPTCHA tokens, or automated booking credentials.
-
-The monitor is a page-analysis and notification component, not a live portal checker: a future permitted integration must supply the rendered page HTML to `createAppointmentPageMonitor`. The local `appointments-page.html` capture is the current no-availability reference and is intentionally ignored by Git because it contains customer identity and session-specific page data. Unknown page states and calendar/date/slot controls trigger a review email; the monitor never clicks booking controls. The Vercel schedule currently queues work only; no consumer is connected yet.
+The local `appointments-page.html` capture is ignored by Git because it contains customer identity and session-specific data. The code only inspects the rendered page in memory and stores a short state/fingerprint observation. It never saves portal HTML, cookies, or screenshots.

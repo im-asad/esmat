@@ -11,10 +11,23 @@ type RequestRecord = {
   procedureLabel: string;
   status: 'ACTIVE' | 'PAUSED' | 'MATCH_FOUND' | 'CLOSED';
   createdAt: string;
+  lastCheckState: string | null;
+  lastCheckedAt: string | null;
+  lastTaskStatus: 'QUEUED' | 'RUNNING' | 'SUCCEEDED' | 'RETRY' | 'NEEDS_REVIEW' | null;
 };
 
 const statusLabel: Record<RequestRecord['status'], string> = {
   ACTIVE: 'Active', PAUSED: 'Paused', MATCH_FOUND: 'Review needed', CLOSED: 'Closed',
+};
+
+const checkStateLabel: Record<string, string> = {
+  'known-empty': 'No appointments shown',
+  'possible-availability': 'Possible availability · review email sent',
+  'unrecognized-page': 'Portal page changed · review email sent',
+  'captcha-or-access-check': 'Portal access needs review',
+  'portal-check-failed': 'Portal check failed',
+  'identity-review-mismatch': 'Identity validation needs review',
+  'admin-email-failed': 'Admin email delivery failed',
 };
 
 export default function Dashboard() {
@@ -99,8 +112,8 @@ export default function Dashboard() {
       <button className="secondary" onClick={logout}>Sign out</button>
     </header>
     <section className="notice">
-      <strong>Manual review mode</strong>
-      <span>Requests are stored securely. Availability checking and booking are not connected; staff complete booking on the official portal.</span>
+      <strong>Availability monitoring is active</strong>
+      <span>The scheduled worker checks the official portal and emails the admin if availability or an unfamiliar page needs review. Staff complete any booking manually.</span>
     </section>
     <div className="columns">
       <section className="panel">
@@ -128,7 +141,10 @@ export default function Dashboard() {
               <td><strong>{row.customerName}</strong><small>{row.email}</small></td>
               <td><span>{row.nie}</span><small>{row.nationality}</small></td>
               <td>{row.procedureLabel}</td>
-              <td><span className={`status status-${row.status.toLowerCase()}`}>{statusLabel[row.status]}</span></td>
+              <td><span className={`status status-${row.status.toLowerCase()}`}>{statusLabel[row.status]}</span>
+                <small>{row.lastCheckState ? (checkStateLabel[row.lastCheckState] || 'Portal page needs review') : row.lastTaskStatus === 'QUEUED' ? 'Check queued' : 'Not checked yet'}</small>
+                {row.lastCheckedAt && <small>Checked {new Date(row.lastCheckedAt).toLocaleString()}</small>}
+              </td>
               <td><select aria-label={`Update status for ${row.customerName}`} value={row.status} onChange={(event) => void updateStatus(row.id, event.target.value as RequestRecord['status'])}>
                 <option value="ACTIVE">Active</option><option value="PAUSED">Paused</option><option value="MATCH_FOUND">Review needed</option><option value="CLOSED">Closed</option>
               </select></td>

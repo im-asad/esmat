@@ -2,11 +2,15 @@ import { WorkerTaskStatus } from '@prisma/client';
 import { db } from '@/server/db';
 
 const CHECK_INTERVAL_MS = 10 * 60 * 1000;
-const BATCH_SIZE = 25;
+const BATCH_SIZE = 5;
 
 export async function enqueueDueChecks(now = new Date()) {
   const dueRequests = await db.appointmentRequest.findMany({
-    where: { status: 'ACTIVE', nextCheckAt: { lte: now } },
+    where: {
+      status: 'ACTIVE',
+      nextCheckAt: { lte: now },
+      workerTasks: { none: { status: { in: [WorkerTaskStatus.QUEUED, WorkerTaskStatus.RETRY, WorkerTaskStatus.RUNNING] } } },
+    },
     select: { id: true, nextCheckAt: true },
     orderBy: { nextCheckAt: 'asc' },
     take: BATCH_SIZE,
@@ -32,7 +36,11 @@ export async function enqueueDueChecks(now = new Date()) {
   }
 
   const remaining = await db.appointmentRequest.count({
-    where: { status: 'ACTIVE', nextCheckAt: { lte: now } },
+    where: {
+      status: 'ACTIVE',
+      nextCheckAt: { lte: now },
+      workerTasks: { none: { status: { in: [WorkerTaskStatus.QUEUED, WorkerTaskStatus.RETRY, WorkerTaskStatus.RUNNING] } } },
+    },
   });
   return { enqueued, remaining };
 }
@@ -41,7 +49,8 @@ export async function claimWorkerTask(now = new Date()) {
   return db.$transaction(async (tx) => {
     const candidates = await tx.$queryRaw<Array<{ id: string }>>`
       SELECT "id" FROM "WorkerTask"
-      WHERE "status" IN ('QUEUED', 'RETRY') AND "availableAt" <= ${now}
+      WHERE (("status" IN ('QUEUED', 'RETRY') AND "availableAt" <= ${now})
+        OR ("status" = 'RUNNING' AND "leaseUntil" < ${now}))
       ORDER BY "availableAt" ASC
       FOR UPDATE SKIP LOCKED
       LIMIT 1

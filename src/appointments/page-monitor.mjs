@@ -38,11 +38,13 @@ export function classifyAppointmentPage(html) {
   const possibleAvailability = appointmentControls;
 
   if (knownEmpty && !possibleAvailability) {
-    return { state: 'known-empty', shouldNotify: false, fingerprint: fingerprint('known-empty', text) };
+    return { state: 'known-empty', shouldNotify: false, fingerprint: fingerprint('known-empty', 'no-slots-message') };
   }
 
   const state = possibleAvailability ? 'possible-availability' : 'unrecognized-page';
-  return { state, shouldNotify: true, fingerprint: fingerprint(state, text) };
+  // Keep the change key independent of customer identity and page-specific tokens.
+  // We only need one admin review alert per detected state; no captured page text is stored.
+  return { state, shouldNotify: true, fingerprint: fingerprint(state, state) };
 }
 
 function fingerprint(state, text) {
@@ -64,7 +66,7 @@ export function createAppointmentPageMonitor({ sendAlert }) {
   };
 }
 
-export async function sendAppointmentReviewEmail({ state, fingerprint }) {
+export async function sendAppointmentReviewEmail({ state, fingerprint, requestId }) {
   const recipients = (process.env.ADMIN_EMAILS ?? '')
     .split(',')
     .map((address) => address.trim())
@@ -86,12 +88,13 @@ export async function sendAppointmentReviewEmail({ state, fingerprint }) {
   await transporter.sendMail({
     from: process.env.MAIL_FROM,
     to: recipients,
-    subject: 'Appointment page needs review',
+    subject: 'Appointment portal check needs review',
     text: [
-      'The Barcelona appointment page differs from the known no-appointments page or may show an availability option.',
+      'The Barcelona appointment monitor needs an admin to review the portal state.',
+      requestId ? `Admin request reference: ${requestId}` : '',
       `Detected state: ${state}`,
-      `Page fingerprint: ${fingerprint}`,
-      'Please open the official portal and check how to proceed. No booking was made by this monitor.',
+      `State reference: ${fingerprint}`,
+      'Please open the official portal and check how to proceed. The monitor did not complete an appointment booking.',
     ].join('\n\n'),
   });
 }
