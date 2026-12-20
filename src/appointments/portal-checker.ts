@@ -3,6 +3,7 @@ import puppeteer, { type Page } from 'puppeteer-core';
 import { classifyAppointmentPage, sendAppointmentReviewEmail } from './page-monitor.mjs';
 import { decrypt } from '@/server/crypto';
 import { db } from '@/server/db';
+import { safeWorkerErrorReason } from './error-reason';
 
 const BASE_URL = process.env.ICP_BASE_URL || 'https://icp.administracionelectronica.gob.es/icpplustieb';
 const TIMEOUT_MS = 25_000;
@@ -221,7 +222,16 @@ export async function checkPortalAppointment(request: CheckRequest): Promise<Che
     if (result.shouldNotify) return { status: 'NEEDS_REVIEW', state: result.state };
     return { status: 'SUCCEEDED', state: result.state };
   } catch (error) {
-    const state = error instanceof ReviewRequired ? error.state : 'portal-check-failed';
+    const state = error instanceof ReviewRequired ? error.state : safeWorkerErrorReason(error);
+    if (!(error instanceof ReviewRequired)) {
+      const candidate = error as { name?: unknown; code?: unknown } | null;
+      console.error('[appointment-checker] portal task needs review', {
+        requestId: request.id,
+        reason: state,
+        errorName: typeof candidate?.name === 'string' ? candidate.name : 'UnknownError',
+        errorCode: typeof candidate?.code === 'string' ? candidate.code : undefined,
+      });
+    }
     const fingerprint = state;
     await recordAndNotify(request.id, state, fingerprint);
     return { status: 'NEEDS_REVIEW', state };

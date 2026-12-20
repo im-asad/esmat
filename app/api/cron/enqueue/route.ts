@@ -3,6 +3,7 @@ import { NextResponse } from 'next/server';
 import { checkPortalAppointment } from '@/appointments/portal-checker';
 import { claimWorkerTask, enqueueDueChecks, finishWorkerTask } from '@/server/queue';
 import { sendWorkerRunEmail } from '@/appointments/page-monitor.mjs';
+import { safeWorkerErrorReason } from '@/appointments/error-reason';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -47,9 +48,11 @@ export async function GET(request: Request) {
         const result = await checkPortalAppointment(task.request);
         await finishWorkerTask(task.id, result.status, result.state);
         processed.push({ taskId: task.id, status: result.status, state: result.state });
-      } catch {
-        await finishWorkerTask(task.id, 'NEEDS_REVIEW', 'PORTAL_CHECK_FAILED');
-        processed.push({ taskId: task.id, status: 'NEEDS_REVIEW', state: 'portal-check-failed' });
+      } catch (error) {
+        const reason = safeWorkerErrorReason(error);
+        console.error('[appointment-checker] task processing failed', { taskId: task.id, reason });
+        await finishWorkerTask(task.id, 'NEEDS_REVIEW', reason);
+        processed.push({ taskId: task.id, status: 'NEEDS_REVIEW', state: reason });
       }
     }
 
