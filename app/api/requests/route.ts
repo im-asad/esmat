@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { RequestStatus } from '@prisma/client';
+import { isIcpNationality } from '@/appointments/nationalities';
 import { decrypt, encrypt } from '@/server/crypto';
 import { db } from '@/server/db';
 import { isAdmin } from '@/server/session';
@@ -85,6 +86,9 @@ export async function POST(request: Request) {
   }
   if (fields.some((field) => body[field].length > 250)) {
     return NextResponse.json({ error: 'Fields must be 250 characters or fewer' }, { status: 400 });
+  }
+  if (!isIcpNationality(body.nationality)) {
+    return NextResponse.json({ error: 'Select a nationality from the ICP portal list' }, { status: 400 });
   }
   const org = await organization();
   const created = await db.appointmentRequest.create({

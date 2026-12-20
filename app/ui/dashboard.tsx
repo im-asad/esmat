@@ -1,6 +1,7 @@
 'use client';
 
 import { FormEvent, useCallback, useEffect, useState } from 'react';
+import { ICP_NATIONALITIES } from '@/appointments/nationalities';
 
 type RequestRecord = {
   id: string;
@@ -121,7 +122,10 @@ export default function Dashboard() {
         <form className="stack" onSubmit={createRequest}>
           <label>Full name<input name="customerName" required maxLength={250} autoComplete="off" /></label>
           <label>NIE<input name="nie" required maxLength={250} autoComplete="off" /></label>
-          <label>Nationality<input name="nationality" required maxLength={250} autoComplete="off" /></label>
+          <label>Nationality<select name="nationality" required defaultValue="">
+            <option value="" disabled>Select nationality…</option>
+            {ICP_NATIONALITIES.map((nationality) => <option key={nationality} value={nationality}>{nationality}</option>)}
+          </select></label>
           <label>Customer email<input name="email" type="email" required maxLength={250} autoComplete="off" /></label>
           <label>Procedure<select name="procedureLabel" defaultValue="PRESENTACIÓN DE DOCUMENTOS">
             <option>PRESENTACIÓN DE DOCUMENTOS</option>
