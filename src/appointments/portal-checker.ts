@@ -1,11 +1,11 @@
 import chromium from '@sparticuz/chromium';
-import puppeteer, { type Page } from 'puppeteer-core';
+import puppeteer, { type LaunchOptions, type Page } from 'puppeteer-core';
 import { classifyAppointmentPage, sendAppointmentReviewEmail } from './page-monitor.mjs';
 import { decrypt } from '@/server/crypto';
 import { db } from '@/server/db';
 import { safeBrowserStartupDetail, safeWorkerErrorDetail, safeWorkerErrorReason } from './error-reason';
 
-const BASE_URL = process.env.ICP_BASE_URL || 'https://icp.administracionelectronica.gob.es/icpplustieb';
+export const PORTAL_BASE_URL = process.env.ICP_BASE_URL || 'https://icp.administracionelectronica.gob.es/icpplustieb';
 const TIMEOUT_MS = 25_000;
 
 type CheckRequest = {
@@ -18,6 +18,26 @@ type CheckRequest = {
 };
 
 type CheckResult = { status: 'SUCCEEDED' | 'NEEDS_REVIEW'; state: string };
+
+/** Vercel uses the bundled Linux Chromium; local development uses the installed Chrome. */
+function localChromeOptions(): LaunchOptions | null {
+  if (process.env.NODE_ENV === 'production') return null;
+  const show = process.env.CHECKER_SHOW_BROWSER === '1';
+  return {
+    ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : { channel: 'chrome' as const }),
+    defaultViewport: { width: 1280, height: 800 },
+    headless: !show,
+    slowMo: show ? 100 : 0,
+  };
+}
+
+async function bundledChromiumOptions(setPhase: (phase: string) => void): Promise<LaunchOptions> {
+  setPhase('extract-chromium-binary');
+  const executablePath = await chromium.executablePath();
+  setPhase('prepare-chromium-arguments');
+  const args = await puppeteer.defaultArgs({ args: chromium.args, headless: 'shell' });
+  return { args, defaultViewport: { width: 1280, height: 800 }, executablePath, headless: 'shell' };
+}
 
 class ReviewRequired extends Error {
   constructor(readonly state: string) {
@@ -200,24 +220,16 @@ export async function checkPortalAppointment(request: CheckRequest): Promise<Che
       nie: decrypt(request.nieCiphertext),
       nationality: decrypt(request.nationalityCiphertext),
     };
-    phase = 'extract-chromium-binary';
-    const executablePath = await chromium.executablePath();
-    phase = 'prepare-chromium-arguments';
-    const browserArgs = await puppeteer.defaultArgs({ args: chromium.args, headless: 'shell' });
+    const launchOptions = localChromeOptions() ?? await bundledChromiumOptions((nextPhase) => { phase = nextPhase; });
     phase = 'launch-chromium-process';
-    browser = await puppeteer.launch({
-      args: browserArgs,
-      defaultViewport: { width: 1280, height: 800 },
-      executablePath,
-      headless: 'shell',
-    });
+    browser = await puppeteer.launch(launchOptions);
     phase = 'create-browser-page';
     const page = await browser.newPage();
     page.setDefaultNavigationTimeout(TIMEOUT_MS);
     page.setDefaultTimeout(TIMEOUT_MS);
 
     phase = 'open-province-page';
-    await page.goto(`${BASE_URL.replace(/\/$/, '')}/index`, { waitUntil: 'domcontentloaded' });
+    await page.goto(`${PORTAL_BASE_URL.replace(/\/$/, '')}/index`, { waitUntil: 'domcontentloaded' });
     phase = 'select-province';
     const provinceSelected = await page.evaluate((code) => {
       const select = Array.from(document.querySelectorAll('select')).find((item) => Array.from(item.options).some((option) => option.value.includes(`p=${code}`)));

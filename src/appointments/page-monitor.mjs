@@ -138,6 +138,15 @@ function readableReason(reason) {
 
 function mailSetup() {
   const recipients = (process.env.ADMIN_EMAILS ?? '').split(',').map((address) => address.trim()).filter(Boolean);
+  const smtpConfigured = process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASS;
+  if (process.env.NODE_ENV !== 'production' && !smtpConfigured) {
+    // Local development without SMTP: show the email in the terminal instead.
+    const transporter = {
+      /** @param {{ subject: string, text: string }} message */
+      sendMail: async ({ subject, text }) => { console.log(`\n[email not sent: SMTP is not configured]\n${subject}\n${text}\n`); },
+    };
+    return { recipients, transporter };
+  }
   if (!recipients.length) throw new Error('ADMIN_EMAILS is required');
   for (const key of ['SMTP_HOST', 'SMTP_USER', 'SMTP_PASS', 'MAIL_FROM']) {
     if (!process.env[key]) throw new Error(`${key} is required for email delivery`);

@@ -19,6 +19,28 @@ This repository contains a Vercel-ready admin workspace and scheduled appointmen
 - The initial sign-in uses one shared admin password. Add an identity provider and per-user access controls before inviting multiple staff members.
 - Vercel Schedules calls `/api/cron/enqueue` every twenty minutes. Each invocation queues and processes up to five browser tasks, sequentially, within the 300-second function limit. A request never gets a second queued task while one is already waiting or running. The current schedule intentionally uses a cadence longer than Schedules' maximum 15-minute jitter window. Set `CRON_SECRET` to authenticate the scheduled request.
 
+## Run it locally
+
+You need Node.js 24, pnpm, Google Chrome and Docker Desktop (running). The portal appears to accept connections only from some networks, so use a system-wide VPN connected to Spain; a browser-extension VPN will not work.
+
+```sh
+git clone https://github.com/im-asad/esmat.git && cd esmat
+pnpm install
+pnpm local:setup   # creates .env, starts the local database, applies migrations
+pnpm dev           # http://localhost:3000, password: ADMIN_PASSWORD in .env
+```
+
+Add a request in the dashboard, then run the checker once from another terminal:
+
+```sh
+pnpm check:now --show   # watch it in a Chrome window
+pnpm check:now          # run in the background browser
+```
+
+Nothing runs on a schedule locally. Each command checks up to five active requests immediately, ignoring the wait between checks. If the portal is unreachable, it stops before recording anything. Without SMTP credentials, emails are printed in the terminal.
+
+The local database is separate from production. `pnpm local:setup` never changes an existing `.env`. If you point `.env` at the production database, `check:now` processes real requests, and `DATA_ENCRYPTION_KEY` must match production. Stop the local database with `docker compose down`; add `-v` only if you also want to delete its data.
+
 ## Supabase database setup
 
 1. Create a Supabase project and open its **Connect** panel.

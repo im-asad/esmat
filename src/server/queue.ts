@@ -4,11 +4,13 @@ import { db } from '@/server/db';
 const CHECK_INTERVAL_MS = 10 * 60 * 1000;
 const BATCH_SIZE = 5;
 
-export async function enqueueDueChecks(now = new Date()) {
+export async function enqueueDueChecks(now = new Date(), { ignoreInterval = false } = {}) {
+  // Manual runs check active requests now; scheduled runs wait until each one is due.
+  const due = ignoreInterval ? {} : { nextCheckAt: { lte: now } };
   const dueRequests = await db.appointmentRequest.findMany({
     where: {
       status: 'ACTIVE',
-      nextCheckAt: { lte: now },
+      ...due,
       workerTasks: { none: { status: { in: [WorkerTaskStatus.QUEUED, WorkerTaskStatus.RETRY, WorkerTaskStatus.RUNNING] } } },
     },
     select: { id: true, nextCheckAt: true },
@@ -38,7 +40,7 @@ export async function enqueueDueChecks(now = new Date()) {
   const remaining = await db.appointmentRequest.count({
     where: {
       status: 'ACTIVE',
-      nextCheckAt: { lte: now },
+      ...due,
       workerTasks: { none: { status: { in: [WorkerTaskStatus.QUEUED, WorkerTaskStatus.RETRY, WorkerTaskStatus.RUNNING] } } },
     },
   });
