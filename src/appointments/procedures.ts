@@ -15,6 +15,8 @@ export const PROCEDURES = [
   },
 ] as const;
 
+export type Procedure = (typeof PROCEDURES)[number];
+
 export function findProcedure(label: string) {
   return PROCEDURES.find((procedure) => (
     procedure.label === label || (procedure.previousLabels as readonly string[]).includes(label)

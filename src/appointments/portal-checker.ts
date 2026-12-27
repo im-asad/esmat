@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import chromium from '@sparticuz/chromium';
 import puppeteer, { TimeoutError, type Frame, type LaunchOptions, type Page } from 'puppeteer-core';
 import { classifyAppointmentPage, sendAppointmentReviewEmail } from './page-monitor.mjs';
-import { findProcedure } from './procedures';
+import { findProcedure, PROCEDURES, type Procedure } from './procedures';
 import { decrypt } from '@/server/crypto';
 import { db } from '@/server/db';
 import { safeBrowserStartupDetail, safeWorkerErrorDetail, safeWorkerErrorReason } from './error-reason';
@@ -14,6 +14,7 @@ const TIMEOUT_MS = 25_000;
 const SCRIPTS_WAIT_MS = 10_000;
 const SELECTION_SETTLE_MS = 500;
 const SELECTION_ATTEMPTS = 5;
+const ALERT_GRACE_MS = 1_500;
 // Where the portal lands after choosing Barcelona. Starting here skips the province page.
 const PROCEDURE_PAGE_PATH = '/citar?p=8&locale=es';
 
@@ -105,13 +106,19 @@ async function clickAndWait(page: Page, selector: string) {
   let navigated = false;
   const onNavigated = (frame: Frame) => { if (frame === page.mainFrame()) navigated = true; };
   page.on('framenavigated', onNavigated);
+  // An alert instead of a new page means the portal refused, so do not wait for the full timeout.
+  let onAlert: () => void = () => undefined;
+  const refused = new Promise<void>((resolve) => { onAlert = () => { setTimeout(resolve, ALERT_GRACE_MS); }; });
+  page.on('dialog', onAlert);
   try {
     const loaded = page.waitForNavigation({ waitUntil: 'domcontentloaded', timeout: TIMEOUT_MS }).catch(() => undefined);
     logStep(`click ${selector}`);
     // Activate the element itself: the portal scrolls while loading, so screen coordinates can miss it.
     await page.$eval(selector, (element) => (element as HTMLElement).click());
-    await loaded;
+    await Promise.race([loaded, refused]);
+    if (navigated) await loaded;
   } finally {
+    page.off('dialog', onAlert);
     page.off('framenavigated', onNavigated);
   }
   if (!navigated) {
@@ -168,25 +175,54 @@ async function chooseProcedure(page: Page, procedureLabel: string) {
       .filter((option) => option.value && option.value !== '-1')
       .map((option) => ({ listId: select.id, value: option.value, text: (option.textContent ?? '').trim() }));
   }));
-  const match = options.find((option) => option.listId === procedure.listId && option.value === procedure.value);
-  if (!match) {
-    logStep(`"${procedure.label}" (${procedure.value}) is not offered. The portal lists:\n${options.map((option) => `      - ${option.value} ${option.text}`).join('\n')}`);
-    throw new ReviewRequired('procedure-not-offered');
+  const missing = PROCEDURES.filter((item) => !options.some((option) => option.listId === item.listId && option.value === item.value));
+  if (missing.length > 0) {
+    logStep(`not offered: ${missing.map((item) => `${item.value} "${item.label}"`).join(', ')}. The portal lists:\n${options.map((option) => `      - ${option.value} ${option.text}`).join('\n')}`);
   }
+  if (missing.includes(procedure)) throw new ReviewRequired('procedure-not-offered');
 
-  // Selecting fires the portal's own change handler, which clears the other list.
-  // The portal can also reset the lists while loading, so confirm that the choice stays.
-  const list = `select[id="${match.listId}"]`;
-  let kept = false;
-  for (let attempt = 0; attempt < SELECTION_ATTEMPTS && !kept; attempt += 1) {
-    await page.select(list, match.value);
-    await new Promise((resolve) => setTimeout(resolve, SELECTION_SETTLE_MS));
-    kept = await page.$eval(list, (element) => (element as HTMLSelectElement).value) === match.value;
-    if (!kept) logStep('the portal reset the procedure, selecting it again');
+  // Fill in both lists. If the portal does not accept the pair, continue with the requested procedure alone.
+  if (missing.length === 0) {
+    if (await selectProcedures(page, PROCEDURES)) {
+      try {
+        await clickAndWait(page, '#btnAceptar');
+        return;
+      } catch (error) {
+        if (!(error instanceof ReviewRequired)) throw error;
+        logStep('the portal did not accept both procedures, continuing with the requested one');
+      }
+    } else {
+      logStep('the portal cleared one of the lists, continuing with the requested procedure');
+    }
   }
-  if (!kept) throw new ReviewRequired('procedure-selection-reset');
-  logStep(`selected ${match.value} "${match.text}"`);
+  if (!(await selectProcedures(page, [procedure]))) throw new ReviewRequired('procedure-selection-reset');
   await clickAndWait(page, '#btnAceptar');
+}
+
+/** Choose exactly these procedures, and confirm the portal keeps them: it can reset lists while loading. */
+async function selectProcedures(page: Page, wanted: readonly Procedure[]) {
+  const listFor = (procedure: Procedure) => `select[id="${procedure.listId}"]`;
+  const expected = PROCEDURES.map((procedure) => ({
+    list: listFor(procedure),
+    value: wanted.includes(procedure) ? procedure.value : '-1',
+  }));
+  for (let attempt = 0; attempt < SELECTION_ATTEMPTS; attempt += 1) {
+    for (const { list, value } of expected) {
+      const current = await page.$eval(list, (element) => (element as HTMLSelectElement).value).catch(() => null);
+      if (current !== null && current !== value) await page.select(list, value);
+    }
+    await new Promise((resolve) => setTimeout(resolve, SELECTION_SETTLE_MS));
+    const kept = await Promise.all(expected.map(async ({ list, value }) => {
+      const current = await page.$eval(list, (element) => (element as HTMLSelectElement).value).catch(() => '-1');
+      return current === value;
+    }));
+    if (kept.every(Boolean)) {
+      for (const procedure of wanted) logStep(`selected ${procedure.value} "${procedure.label}"`);
+      return true;
+    }
+    logStep('the portal changed the selection, trying again');
+  }
+  return false;
 }
 
 async function findLabeledControl(page: Page, pattern: RegExp, tagName: string) {
