@@ -33,11 +33,11 @@ pnpm dev           # http://localhost:3000, password: ADMIN_PASSWORD in .env
 Add a request in the dashboard, then run the checker once from another terminal:
 
 ```sh
-pnpm check:now --show   # watch it in a Chrome window
-pnpm check:now          # run in the background browser
+pnpm check:now              # opens Chrome so you can watch each step
+pnpm check:now --headless   # same check without a window
 ```
 
-Nothing runs on a schedule locally. Each command checks up to five active requests immediately, ignoring the wait between checks. If the portal is unreachable, it stops before recording anything. Without SMTP credentials, emails are printed in the terminal.
+The Chrome window stays on the final page for 10 seconds before closing. Nothing runs on a schedule locally. Each command checks up to five active requests immediately, ignoring the wait between checks. If the portal is unreachable, it stops before recording anything. Without SMTP credentials, emails are printed in the terminal.
 
 The local database is separate from production. `pnpm local:setup` never changes an existing `.env`. If you point `.env` at the production database, `check:now` processes real requests, and `DATA_ENCRYPTION_KEY` must match production. Stop the local database with `docker compose down`; add `-v` only if you also want to delete its data.
 

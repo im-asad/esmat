@@ -19,10 +19,16 @@ type CheckRequest = {
 
 type CheckResult = { status: 'SUCCEEDED' | 'NEEDS_REVIEW'; state: string };
 
+const FINAL_PAGE_PAUSE_MS = 10_000;
+
+function showBrowser() {
+  return process.env.NODE_ENV !== 'production' && process.env.CHECKER_SHOW_BROWSER === '1';
+}
+
 /** Vercel uses the bundled Linux Chromium; local development uses the installed Chrome. */
 function localChromeOptions(): LaunchOptions | null {
   if (process.env.NODE_ENV === 'production') return null;
-  const show = process.env.CHECKER_SHOW_BROWSER === '1';
+  const show = showBrowser();
   return {
     ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : { channel: 'chrome' as const }),
     defaultViewport: { width: 1280, height: 800 },
@@ -278,6 +284,8 @@ export async function checkPortalAppointment(request: CheckRequest): Promise<Che
     await recordAndNotify(request.id, state, fingerprint);
     return { status: 'NEEDS_REVIEW', state };
   } finally {
+    // Leave the last page visible long enough to see where the check ended.
+    if (browser?.connected && showBrowser()) await new Promise((resolve) => setTimeout(resolve, FINAL_PAGE_PAUSE_MS));
     await browser?.close().catch(() => undefined);
   }
 }

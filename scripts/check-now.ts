@@ -2,8 +2,9 @@
 import { connect } from 'node:net';
 import { parseArgs } from 'node:util';
 
-const { values } = parseArgs({ options: { show: { type: 'boolean', default: false } } });
-if (values.show) process.env.CHECKER_SHOW_BROWSER = '1';
+const { values } = parseArgs({ options: { headless: { type: 'boolean', default: false } } });
+// Show the browser by default so each portal step can be watched.
+if (!values.headless) process.env.CHECKER_SHOW_BROWSER = '1';
 
 function canConnect(url: URL) {
   return new Promise<boolean>((resolve) => {

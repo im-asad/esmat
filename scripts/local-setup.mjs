@@ -57,5 +57,5 @@ Ready.
   1. pnpm dev               open http://localhost:3000 and add a request
                             (the password is ADMIN_PASSWORD in .env)
   2. Connect your VPN to Spain
-  3. pnpm check:now --show  run the checker once and watch it in Chrome
+  3. pnpm check:now         run the checker once and watch it in Chrome
 `);
