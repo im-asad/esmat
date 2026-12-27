@@ -1,3 +1,22 @@
+/**
+ * Prisma often leaves errorCode empty on startup failures, so classify by message.
+ * Returns a fixed token only: raw messages can contain hosts and usernames.
+ */
+export function databaseStartupReason(error: unknown) {
+  if (!(error instanceof Error) || error.name !== 'PrismaClientInitializationError') return undefined;
+  const message = error.message;
+  if (/Environment variable not found|resolved to an empty string/i.test(message)) return 'DATABASE_URL_MISSING';
+  if (/must start with the protocol|database string is invalid|parsing connection string/i.test(message)) return 'DATABASE_URL_INVALID';
+  if (/query engine|prisma engines/i.test(message)) return 'PRISMA_ENGINE_UNAVAILABLE';
+  if (/tenant\/user|tenant or user not found/i.test(message)) return 'DATABASE_PROJECT_OR_USER_NOT_FOUND';
+  if (/authentication failed|SASL/i.test(message)) return 'DATABASE_AUTHENTICATION_FAILED';
+  if (/too many (?:clients|connections)|max clients|connection slots/i.test(message)) return 'DATABASE_CONNECTION_LIMIT';
+  if (/can't reach database server/i.test(message)) return 'DATABASE_UNREACHABLE';
+  if (/timed out|timeout/i.test(message)) return 'DATABASE_TIMEOUT';
+  if (/database .* does not exist/i.test(message)) return 'DATABASE_NOT_FOUND';
+  return 'DATABASE_STARTUP_FAILED';
+}
+
 /** Return a low detail, non-sensitive diagnostic for worker failures. */
 export function safeWorkerErrorReason(error: unknown, phase = 'worker') {
   const candidate = error as { code?: unknown; errorCode?: unknown; name?: unknown; message?: unknown } | null;

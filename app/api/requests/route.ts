@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { RequestStatus } from '@prisma/client';
+import { databaseStartupReason } from '@/appointments/error-reason';
 import { isIcpNationality } from '@/appointments/nationalities';
 import { decrypt, encrypt } from '@/server/crypto';
 import { db } from '@/server/db';
@@ -21,7 +22,14 @@ function requestFailure(error: unknown) {
     : '';
   const message = error instanceof Error ? error.message : '';
   const errorName = error instanceof Error ? error.name : 'UnknownError';
-  console.error('[api/requests] GET failed', { errorName, code: code || undefined });
+  const startupReason = databaseStartupReason(error);
+  console.error('[api/requests] GET failed', { errorName, code: code || undefined, reason: startupReason });
+  if (startupReason) {
+    return NextResponse.json(
+      { error: `Database connection failed (${startupReason}). Check the database settings.` },
+      { status: 503, headers: { 'Cache-Control': 'no-store' } },
+    );
+  }
   if (code === 'P1001' || code === 'P1002' || code === 'P1003') {
     return NextResponse.json(
       { error: 'Database unavailable. Start local Supabase or check the database URLs.' },

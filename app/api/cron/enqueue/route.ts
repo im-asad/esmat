@@ -3,7 +3,7 @@ import { NextResponse } from 'next/server';
 import { checkPortalAppointment } from '@/appointments/portal-checker';
 import { claimWorkerTask, enqueueDueChecks, finishWorkerTask } from '@/server/queue';
 import { sendWorkerRunEmail } from '@/appointments/page-monitor.mjs';
-import { safeWorkerErrorReason } from '@/appointments/error-reason';
+import { databaseStartupReason, safeWorkerErrorReason } from '@/appointments/error-reason';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -16,6 +16,8 @@ function safeFailureReason(error: unknown) {
     ? String((error as { code?: unknown; errorCode?: unknown }).code ?? (error as { errorCode?: unknown }).errorCode ?? '')
     : '';
   const message = error instanceof Error ? error.message : '';
+  const startupReason = databaseStartupReason(error);
+  if (startupReason) return startupReason;
   if (code === 'P1001') return 'DATABASE_UNREACHABLE';
   if (code === 'P1002') return 'DATABASE_TIMEOUT';
   if (code === 'P1003') return 'DATABASE_NOT_FOUND';
