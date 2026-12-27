@@ -1,3 +1,6 @@
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import chromium from '@sparticuz/chromium';
 import puppeteer, { type LaunchOptions, type Page } from 'puppeteer-core';
 import { classifyAppointmentPage, sendAppointmentReviewEmail } from './page-monitor.mjs';
@@ -7,10 +10,11 @@ import { safeBrowserStartupDetail, safeWorkerErrorDetail, safeWorkerErrorReason 
 
 export const PORTAL_BASE_URL = process.env.ICP_BASE_URL || 'https://icp.administracionelectronica.gob.es/icpplustieb';
 const TIMEOUT_MS = 25_000;
+// Where the portal lands after choosing Barcelona. Starting here skips the province page.
+const PROCEDURE_PAGE_PATH = '/citar?p=8&locale=es';
 
 type CheckRequest = {
   id: string;
-  provinceCode: string;
   customerNameCiphertext: string;
   nieCiphertext: string;
   nationalityCiphertext: string;
@@ -55,16 +59,50 @@ function normalized(value: string) {
   return value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/gi, ' ').trim().toLowerCase();
 }
 
-async function clickAndWait(page: Page, selector: string) {
-  await page.waitForSelector(selector, { visible: true, timeout: TIMEOUT_MS });
-  await Promise.all([
-    page.waitForNavigation({ waitUntil: 'domcontentloaded', timeout: TIMEOUT_MS }).catch(() => undefined),
-    page.click(selector),
-  ]);
+/** Chrome's translation prompt also rewrites page text, which would break the Spanish text checks. */
+async function createLocalProfile() {
+  const directory = await mkdtemp(join(tmpdir(), 'esmat-chrome-'));
+  await mkdir(join(directory, 'Default'));
+  await writeFile(join(directory, 'Default', 'Preferences'), JSON.stringify({
+    translate: { enabled: false },
+    intl: { accept_languages: 'es-ES,es' },
+  }));
+  return directory;
 }
 
+/** Close the portal's cookie notice, which can sit on top of the buttons. */
+async function dismissCookieNotice(page: Page) {
+  await page.evaluate(() => {
+    const bar = document.querySelector<HTMLElement>('#cookie-law-info-bar');
+    if (!bar || bar.offsetHeight === 0) return;
+    document.querySelector<HTMLElement>('#cookie_action_close_header')?.click();
+    bar.style.display = 'none';
+  });
+}
+
+async function clickAndWait(page: Page, selector: string) {
+  await page.waitForSelector(selector, { visible: true, timeout: TIMEOUT_MS });
+  await dismissCookieNotice(page);
+  const covered = await page.$eval(selector, (element) => {
+    element.scrollIntoView({ block: 'center' });
+    const box = element.getBoundingClientRect();
+    const top = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
+    return !top || !(element === top || element.contains(top));
+  });
+  const navigation = page.waitForNavigation({ waitUntil: 'domcontentloaded', timeout: TIMEOUT_MS })
+    .then(() => true, () => false);
+  // A mouse click would hit whatever covers the button, so activate the button itself.
+  if (covered) await page.$eval(selector, (element) => (element as HTMLElement).click());
+  else await page.click(selector);
+  if (!(await navigation)) throw new ReviewRequired('page-did-not-advance');
+}
+
+/** Visible text plus button captions, which innerText leaves out for <input> buttons. */
 async function pageText(page: Page) {
-  return page.evaluate(() => document.body?.innerText ?? '');
+  return page.evaluate(() => [
+    document.body?.innerText ?? '',
+    ...Array.from(document.querySelectorAll<HTMLInputElement>('input[type="button"], input[type="submit"]'), (input) => input.value),
+  ].join('\n'));
 }
 
 async function requireExpectedPage(page: Page, marker: string) {
@@ -83,6 +121,11 @@ async function chooseProcedure(page: Page, procedureLabel: string) {
       ? 'toma de huellas'
       : null;
   if (!phrase) throw new ReviewRequired('unsupported-procedure');
+
+  // The page has separate immigration-office and police lists; the procedure is in one of them.
+  await page.waitForFunction((target) => Array.from(document.querySelectorAll('option')).some((item) => (
+    item.value && (item.textContent || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/gi, ' ').trim().toLowerCase().includes(target)
+  )), { timeout: TIMEOUT_MS }, phrase).catch(() => { throw new ReviewRequired('procedure-option-not-found'); });
 
   const selected = await page.evaluate((target) => {
     const selects = Array.from(document.querySelectorAll('select'));
@@ -141,8 +184,8 @@ async function enterIdentity(
 ) {
   setPhase('verify-identity-page');
   await requireExpectedPage(page, 'N.I.E.');
-  const nieKey = await findLabeledControl(page, /\bnie\b|n\.?i\.?e\.?|documento|txtidcitado/i, 'input:not([type="hidden"]):not([type="button"]):not([type="submit"])');
-  const nameKey = await findLabeledControl(page, /nombre|apellidos/i, 'input:not([type="hidden"]):not([type="button"]):not([type="submit"])');
+  const nieKey = await findLabeledControl(page, /\bnie\b|n\.?i\.?e\.?|documento|txtidcitado/i, 'input:not([type="hidden"]):not([type="button"]):not([type="submit"]):not([type="radio"]):not([type="checkbox"])');
+  const nameKey = await findLabeledControl(page, /nombre|apellidos/i, 'input:not([type="hidden"]):not([type="button"]):not([type="submit"]):not([type="radio"]):not([type="checkbox"])');
   const nationalityKey = await findLabeledControl(page, /nacionalidad|pais/i, 'select');
   if (!nieKey || !nameKey || !nationalityKey) throw new ReviewRequired('identity-fields-not-found');
 
@@ -220,48 +263,50 @@ async function recordAndNotify(requestId: string, state: string, fingerprint: st
 export async function checkPortalAppointment(request: CheckRequest): Promise<CheckResult> {
   let browser: Awaited<ReturnType<typeof puppeteer.launch>> | undefined;
   let phase = 'decrypt-identity';
+  let profileDirectory: string | undefined;
+  const setPhase = (nextPhase: string) => {
+    phase = nextPhase;
+    if (process.env.NODE_ENV !== 'production') console.log(`  → ${nextPhase.replace(/-/g, ' ')}`);
+  };
   try {
     const values = {
       name: decrypt(request.customerNameCiphertext),
       nie: decrypt(request.nieCiphertext),
       nationality: decrypt(request.nationalityCiphertext),
     };
-    const launchOptions = localChromeOptions() ?? await bundledChromiumOptions((nextPhase) => { phase = nextPhase; });
-    phase = 'launch-chromium-process';
+    const localOptions = localChromeOptions();
+    if (localOptions) profileDirectory = await createLocalProfile();
+    const launchOptions = localOptions
+      ? { ...localOptions, userDataDir: profileDirectory }
+      : await bundledChromiumOptions(setPhase);
+    setPhase('launch-chromium-process');
     browser = await puppeteer.launch(launchOptions);
-    phase = 'create-browser-page';
+    setPhase('create-browser-page');
     const page = await browser.newPage();
     page.setDefaultNavigationTimeout(TIMEOUT_MS);
     page.setDefaultTimeout(TIMEOUT_MS);
+    // An unanswered JavaScript pop-up freezes the page. Acknowledge alerts and decline anything else.
+    page.on('dialog', (dialog) => {
+      const answer = ['alert', 'beforeunload'].includes(dialog.type()) ? dialog.accept() : dialog.dismiss();
+      void answer.catch(() => undefined);
+    });
 
-    phase = 'open-province-page';
-    await page.goto(`${PORTAL_BASE_URL.replace(/\/$/, '')}/index`, { waitUntil: 'domcontentloaded' });
-    phase = 'select-province';
-    const provinceSelected = await page.evaluate((code) => {
-      const select = Array.from(document.querySelectorAll('select')).find((item) => Array.from(item.options).some((option) => option.value.includes(`p=${code}`)));
-      const option = select && Array.from(select.options).find((item) => item.value.includes(`p=${code}`));
-      if (!select || !option) return false;
-      select.value = option.value;
-      select.dispatchEvent(new Event('change', { bubbles: true }));
-      return true;
-    }, request.provinceCode);
-    if (!provinceSelected) throw new ReviewRequired('province-option-not-found');
-    phase = 'submit-province';
-    await clickAndWait(page, '#btnAceptar');
-    phase = 'select-procedure';
+    setPhase('open-procedure-page');
+    await page.goto(`${PORTAL_BASE_URL.replace(/\/$/, '')}${PROCEDURE_PAGE_PATH}`, { waitUntil: 'domcontentloaded' });
+    setPhase('select-procedure');
     await chooseProcedure(page, request.procedureLabel);
 
-    phase = 'verify-no-clave-page';
+    setPhase('verify-no-clave-page');
     await requireExpectedPage(page, 'Presentación sin Cl@ve');
-    phase = 'open-no-clave-flow';
+    setPhase('open-no-clave-flow');
     await clickAndWait(page, '#btnEntrar');
-    await enterIdentity(page, values, (nextPhase) => { phase = nextPhase; });
+    await enterIdentity(page, values, setPhase);
 
-    phase = 'read-appointment-page';
+    setPhase('read-appointment-page');
     const html = await page.content();
-    phase = 'classify-appointment-page';
+    setPhase('classify-appointment-page');
     const result = classifyAppointmentPage(html);
-    phase = 'record-appointment-observation';
+    setPhase('record-appointment-observation');
     await recordAndNotify(request.id, result.state, result.fingerprint);
     if (result.shouldNotify) return { status: 'NEEDS_REVIEW', state: result.state };
     return { status: 'SUCCEEDED', state: result.state };
@@ -287,5 +332,6 @@ export async function checkPortalAppointment(request: CheckRequest): Promise<Che
     // Leave the last page visible long enough to see where the check ended.
     if (browser?.connected && showBrowser()) await new Promise((resolve) => setTimeout(resolve, FINAL_PAGE_PAUSE_MS));
     await browser?.close().catch(() => undefined);
+    if (profileDirectory) await rm(profileDirectory, { recursive: true, force: true, maxRetries: 3 }).catch(() => undefined);
   }
 }
