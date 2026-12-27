@@ -31,11 +31,15 @@ function visibleText(html) {
 export function classifyAppointmentPage(html) {
   const text = visibleText(html);
   const knownEmpty = text.toLocaleLowerCase('es').includes(EMPTY_STATE_TEXT.toLocaleLowerCase('es'));
-  const appointmentControls =
-    /type\s*=\s*["'](?:date|radio)["']/i.test(html) ||
-    /(?:datepicker|calendar|calendario|slot)/i.test(html) ||
+  // Every portal page loads date-picker scripts, so look only at the page body.
+  const body = html
+    .replace(/<!--[\s\S]*?-->/g, ' ')
+    .replace(/<(script|style|noscript|head)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, ' ');
+  const selectableSlots =
+    /type\s*=\s*["'](?:date|radio)["']/i.test(body) ||
     /seleccion(?:e|a)\s+(?:una\s+)?(?:fecha|hora)/i.test(text);
-  const possibleAvailability = appointmentControls;
+  // Names alone are weak evidence: they do not override an explicit "no appointments" message.
+  const possibleAvailability = selectableSlots || (!knownEmpty && /(?:datepicker|calendar|calendario|slot)/i.test(body));
 
   if (knownEmpty && !possibleAvailability) {
     return { state: 'known-empty', shouldNotify: false, fingerprint: fingerprint('known-empty', 'no-slots-message') };

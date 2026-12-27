@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import chromium from '@sparticuz/chromium';
-import puppeteer, { type LaunchOptions, type Page } from 'puppeteer-core';
+import puppeteer, { TimeoutError, type Frame, type LaunchOptions, type Page } from 'puppeteer-core';
 import { classifyAppointmentPage, sendAppointmentReviewEmail } from './page-monitor.mjs';
 import { decrypt } from '@/server/crypto';
 import { db } from '@/server/db';
@@ -10,6 +10,9 @@ import { safeBrowserStartupDetail, safeWorkerErrorDetail, safeWorkerErrorReason 
 
 export const PORTAL_BASE_URL = process.env.ICP_BASE_URL || 'https://icp.administracionelectronica.gob.es/icpplustieb';
 const TIMEOUT_MS = 25_000;
+const SCRIPTS_WAIT_MS = 10_000;
+const SELECTION_SETTLE_MS = 500;
+const SELECTION_ATTEMPTS = 5;
 // Where the portal lands after choosing Barcelona. Starting here skips the province page.
 const PROCEDURE_PAGE_PATH = '/citar?p=8&locale=es';
 
@@ -55,6 +58,11 @@ class ReviewRequired extends Error {
   }
 }
 
+/** Progress for local runs only; production logs stay free of page details. */
+function logStep(message: string) {
+  if (process.env.NODE_ENV !== 'production') console.log(`  → ${message}`);
+}
+
 function normalized(value: string) {
   return value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/gi, ' ').trim().toLowerCase();
 }
@@ -80,21 +88,43 @@ async function dismissCookieNotice(page: Page) {
   });
 }
 
+/** Print whatever the portal is showing when it refuses to continue. */
+async function logPortalMessages(page: Page) {
+  if (process.env.NODE_ENV === 'production') return;
+  const messages = await page.$$eval('.jconfirm-box, .error_list li, .mf-msg__error', (elements) => elements
+    .filter((element) => (element as HTMLElement).offsetHeight > 0)
+    .map((element) => (element as HTMLElement).innerText.replace(/\s+/g, ' ').trim())).catch(() => []);
+  for (const message of messages) logStep(`portal shows: ${message}`);
+}
+
 async function clickAndWait(page: Page, selector: string) {
   await page.waitForSelector(selector, { visible: true, timeout: TIMEOUT_MS });
   await dismissCookieNotice(page);
-  const covered = await page.$eval(selector, (element) => {
-    element.scrollIntoView({ block: 'center' });
-    const box = element.getBoundingClientRect();
-    const top = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
-    return !top || !(element === top || element.contains(top));
-  });
-  const navigation = page.waitForNavigation({ waitUntil: 'domcontentloaded', timeout: TIMEOUT_MS })
-    .then(() => true, () => false);
-  // A mouse click would hit whatever covers the button, so activate the button itself.
-  if (covered) await page.$eval(selector, (element) => (element as HTMLElement).click());
-  else await page.click(selector);
-  if (!(await navigation)) throw new ReviewRequired('page-did-not-advance');
+
+  let navigated = false;
+  const onNavigated = (frame: Frame) => { if (frame === page.mainFrame()) navigated = true; };
+  page.on('framenavigated', onNavigated);
+  try {
+    const loaded = page.waitForNavigation({ waitUntil: 'domcontentloaded', timeout: TIMEOUT_MS }).catch(() => undefined);
+    logStep(`click ${selector}`);
+    // Activate the element itself: the portal scrolls while loading, so screen coordinates can miss it.
+    await page.$eval(selector, (element) => (element as HTMLElement).click());
+    await loaded;
+  } finally {
+    page.off('framenavigated', onNavigated);
+  }
+  if (!navigated) {
+    await logPortalMessages(page);
+    throw new ReviewRequired('page-did-not-advance');
+  }
+}
+
+/** The portal's start-up scripts reset form fields, so let them finish before filling anything in. */
+async function waitForPageScripts(page: Page) {
+  await page.waitForFunction(() => {
+    const { jQuery } = window as unknown as { jQuery?: { isReady?: boolean } };
+    return document.readyState !== 'loading' && (!jQuery || jQuery.isReady === true);
+  }, { polling: 100, timeout: SCRIPTS_WAIT_MS }).catch(() => undefined);
 }
 
 /** Visible text plus button captions, which innerText leaves out for <input> buttons. */
@@ -105,44 +135,64 @@ async function pageText(page: Page) {
   ].join('\n'));
 }
 
-async function requireExpectedPage(page: Page, marker: string) {
+async function requireNoAccessCheck(page: Page) {
   const text = normalized(await pageText(page));
-  if (/captcha|codigo de verificacion|verificacion de seguridad|access denied|acceso denegado/i.test(text)) {
+  if (/captcha|codigo de verificacion|verificacion de seguridad|access denied|acceso denegado|requested url was rejected/.test(text)) {
     throw new ReviewRequired('captcha-or-access-check');
   }
+  return text;
+}
+
+async function requireExpectedPage(page: Page, marker: string) {
+  const text = await requireNoAccessCheck(page);
   if (!text.includes(normalized(marker))) throw new ReviewRequired('unexpected-portal-page');
 }
 
-async function chooseProcedure(page: Page, procedureLabel: string) {
+/** Match on stems: the portal has used both "TOMA DE HUELLA" and "TOMA DE HUELLAS". */
+function procedurePattern(procedureLabel: string) {
   const wanted = normalized(procedureLabel);
-  const phrase = wanted.includes('presentacion de documentos')
-    ? 'presentacion de documentos'
-    : wanted.includes('toma de huellas')
-      ? 'toma de huellas'
-      : null;
-  if (!phrase) throw new ReviewRequired('unsupported-procedure');
+  if (/presentacion de documento/.test(wanted)) return /presentacion de (?:la )?documento|presentacion de documentacion/;
+  if (/toma de huella/.test(wanted)) return /toma de huella/;
+  return null;
+}
 
-  // The page has separate immigration-office and police lists; the procedure is in one of them.
-  await page.waitForFunction((target) => Array.from(document.querySelectorAll('option')).some((item) => (
-    item.value && (item.textContent || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/gi, ' ').trim().toLowerCase().includes(target)
-  )), { timeout: TIMEOUT_MS }, phrase).catch(() => { throw new ReviewRequired('procedure-option-not-found'); });
+async function chooseProcedure(page: Page, procedureLabel: string) {
+  const pattern = procedurePattern(procedureLabel);
+  if (!pattern) throw new ReviewRequired('unsupported-procedure');
 
-  const selected = await page.evaluate((target) => {
-    const selects = Array.from(document.querySelectorAll('select'));
-    for (const select of selects) {
-      const option = Array.from(select.options).find((item) => {
-        const text = (item.textContent || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/gi, ' ').trim().toLowerCase();
-        return text.includes(target);
-      });
-      if (!option || !option.value) continue;
-      select.value = option.value;
-      select.dispatchEvent(new Event('input', { bubbles: true }));
-      select.dispatchEvent(new Event('change', { bubbles: true }));
-      return true;
-    }
-    return false;
-  }, phrase);
-  if (!selected) throw new ReviewRequired('procedure-option-not-found');
+  // Immigration-office and police procedures are separate lists named tramiteGrupo[n].
+  const listSelector = 'select[id^="tramiteGrupo"], select[id="tramite"]';
+  const listsReady = await page.waitForSelector(listSelector, { visible: true, timeout: TIMEOUT_MS }).catch(() => null);
+  if (!listsReady) {
+    await requireNoAccessCheck(page);
+    throw new ReviewRequired('procedure-list-not-found');
+  }
+  await waitForPageScripts(page);
+
+  const options = await page.$$eval(listSelector, (selects) => selects.flatMap((element) => {
+    const select = element as HTMLSelectElement;
+    return Array.from(select.options)
+      .filter((option) => option.value && option.value !== '-1')
+      .map((option) => ({ listId: select.id, value: option.value, text: (option.textContent ?? '').trim() }));
+  }));
+  const match = options.find((option) => pattern.test(normalized(option.text)));
+  if (!match) {
+    logStep(`"${procedureLabel}" is not offered. The portal lists:\n${options.map((option) => `      - ${option.text}`).join('\n')}`);
+    throw new ReviewRequired('procedure-not-offered');
+  }
+
+  // Selecting fires the portal's own change handler, which clears the other list.
+  // The portal can also reset the lists while loading, so confirm that the choice stays.
+  const list = `select[id="${match.listId}"]`;
+  let kept = false;
+  for (let attempt = 0; attempt < SELECTION_ATTEMPTS && !kept; attempt += 1) {
+    await page.select(list, match.value);
+    await new Promise((resolve) => setTimeout(resolve, SELECTION_SETTLE_MS));
+    kept = await page.$eval(list, (element) => (element as HTMLSelectElement).value) === match.value;
+    if (!kept) logStep('the portal reset the procedure, selecting it again');
+  }
+  if (!kept) throw new ReviewRequired('procedure-selection-reset');
+  logStep(`selected "${match.text}"`);
   await clickAndWait(page, '#btnAceptar');
 }
 
@@ -189,6 +239,7 @@ async function enterIdentity(
   const nationalityKey = await findLabeledControl(page, /nacionalidad|pais/i, 'select');
   if (!nieKey || !nameKey || !nationalityKey) throw new ReviewRequired('identity-fields-not-found');
 
+  await waitForPageScripts(page);
   setPhase('fill-identity-fields');
   await setInputValue(page, nieKey, values.nie);
   await setInputValue(page, nameKey, values.name);
@@ -266,7 +317,7 @@ export async function checkPortalAppointment(request: CheckRequest): Promise<Che
   let profileDirectory: string | undefined;
   const setPhase = (nextPhase: string) => {
     phase = nextPhase;
-    if (process.env.NODE_ENV !== 'production') console.log(`  → ${nextPhase.replace(/-/g, ' ')}`);
+    logStep(nextPhase.replace(/-/g, ' '));
   };
   try {
     const values = {
@@ -287,12 +338,15 @@ export async function checkPortalAppointment(request: CheckRequest): Promise<Che
     page.setDefaultTimeout(TIMEOUT_MS);
     // An unanswered JavaScript pop-up freezes the page. Acknowledge alerts and decline anything else.
     page.on('dialog', (dialog) => {
+      logStep(`portal message: ${dialog.message()}`);
       const answer = ['alert', 'beforeunload'].includes(dialog.type()) ? dialog.accept() : dialog.dismiss();
       void answer.catch(() => undefined);
     });
 
     setPhase('open-procedure-page');
-    await page.goto(`${PORTAL_BASE_URL.replace(/\/$/, '')}${PROCEDURE_PAGE_PATH}`, { waitUntil: 'domcontentloaded' });
+    await page.goto(`${PORTAL_BASE_URL.replace(/\/$/, '')}${PROCEDURE_PAGE_PATH}`, { waitUntil: 'domcontentloaded' })
+      // A slow third-party script can hold up loading after the form is already usable.
+      .catch((error) => { if (!(error instanceof TimeoutError)) throw error; });
     setPhase('select-procedure');
     await chooseProcedure(page, request.procedureLabel);
 
