@@ -2,6 +2,7 @@
 
 import { FormEvent, useCallback, useEffect, useState } from 'react';
 import { ICP_NATIONALITIES } from '@/appointments/nationalities';
+import { PROCEDURES } from '@/appointments/procedures';
 
 type RequestRecord = {
   id: string;
@@ -151,9 +152,8 @@ export default function Dashboard() {
             {ICP_NATIONALITIES.map((nationality) => <option key={nationality} value={nationality}>{nationality}</option>)}
           </select></label>
           <label>Customer email<input name="email" type="email" required maxLength={250} autoComplete="off" /></label>
-          <label>Procedure<select name="procedureLabel" defaultValue="PRESENTACIÓN DE DOCUMENTOS">
-            <option>PRESENTACIÓN DE DOCUMENTOS</option>
-            <option>POLICÍA–TOMA DE HUELLAS</option>
+          <label>Procedure<select name="procedureLabel" defaultValue={PROCEDURES[0].label}>
+            {PROCEDURES.map(({ label }) => <option key={label} value={label}>{label}</option>)}
             <option>Other / verify with customer</option>
           </select></label>
           <button disabled={busy}>{busy ? 'Saving…' : 'Save request'}</button>

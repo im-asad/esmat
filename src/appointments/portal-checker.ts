@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import chromium from '@sparticuz/chromium';
 import puppeteer, { TimeoutError, type Frame, type LaunchOptions, type Page } from 'puppeteer-core';
 import { classifyAppointmentPage, sendAppointmentReviewEmail } from './page-monitor.mjs';
+import { findProcedure } from './procedures';
 import { decrypt } from '@/server/crypto';
 import { db } from '@/server/db';
 import { safeBrowserStartupDetail, safeWorkerErrorDetail, safeWorkerErrorReason } from './error-reason';
@@ -148,17 +149,9 @@ async function requireExpectedPage(page: Page, marker: string) {
   if (!text.includes(normalized(marker))) throw new ReviewRequired('unexpected-portal-page');
 }
 
-/** Match on stems: the portal has used both "TOMA DE HUELLA" and "TOMA DE HUELLAS". */
-function procedurePattern(procedureLabel: string) {
-  const wanted = normalized(procedureLabel);
-  if (/presentacion de documento/.test(wanted)) return /presentacion de (?:la )?documento|presentacion de documentacion/;
-  if (/toma de huella/.test(wanted)) return /toma de huella/;
-  return null;
-}
-
 async function chooseProcedure(page: Page, procedureLabel: string) {
-  const pattern = procedurePattern(procedureLabel);
-  if (!pattern) throw new ReviewRequired('unsupported-procedure');
+  const procedure = findProcedure(procedureLabel);
+  if (!procedure) throw new ReviewRequired('unsupported-procedure');
 
   // Immigration-office and police procedures are separate lists named tramiteGrupo[n].
   const listSelector = 'select[id^="tramiteGrupo"], select[id="tramite"]';
@@ -175,9 +168,9 @@ async function chooseProcedure(page: Page, procedureLabel: string) {
       .filter((option) => option.value && option.value !== '-1')
       .map((option) => ({ listId: select.id, value: option.value, text: (option.textContent ?? '').trim() }));
   }));
-  const match = options.find((option) => pattern.test(normalized(option.text)));
+  const match = options.find((option) => option.listId === procedure.listId && option.value === procedure.value);
   if (!match) {
-    logStep(`"${procedureLabel}" is not offered. The portal lists:\n${options.map((option) => `      - ${option.text}`).join('\n')}`);
+    logStep(`"${procedure.label}" (${procedure.value}) is not offered. The portal lists:\n${options.map((option) => `      - ${option.value} ${option.text}`).join('\n')}`);
     throw new ReviewRequired('procedure-not-offered');
   }
 
@@ -192,7 +185,7 @@ async function chooseProcedure(page: Page, procedureLabel: string) {
     if (!kept) logStep('the portal reset the procedure, selecting it again');
   }
   if (!kept) throw new ReviewRequired('procedure-selection-reset');
-  logStep(`selected "${match.text}"`);
+  logStep(`selected ${match.value} "${match.text}"`);
   await clickAndWait(page, '#btnAceptar');
 }
 
