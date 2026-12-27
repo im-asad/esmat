@@ -199,28 +199,35 @@ async function chooseProcedure(page: Page, procedureLabel: string) {
   await clickAndWait(page, '#btnAceptar');
 }
 
-/** Choose exactly these procedures, and confirm the portal keeps them: it can reset lists while loading. */
+/**
+ * Choose exactly these procedures and confirm the portal keeps them.
+ * Each list's change script clears the other list, so run it once per list and then restore
+ * the values without running it again. Re-selecting normally would clear the lists in turn forever.
+ */
 async function selectProcedures(page: Page, wanted: readonly Procedure[]) {
-  const listFor = (procedure: Procedure) => `select[id="${procedure.listId}"]`;
   const expected = PROCEDURES.map((procedure) => ({
-    list: listFor(procedure),
+    listId: procedure.listId,
     value: wanted.includes(procedure) ? procedure.value : '-1',
   }));
+  for (const procedure of wanted) await page.select(`select[id="${procedure.listId}"]`, procedure.value);
+
   for (let attempt = 0; attempt < SELECTION_ATTEMPTS; attempt += 1) {
-    for (const { list, value } of expected) {
-      const current = await page.$eval(list, (element) => (element as HTMLSelectElement).value).catch(() => null);
-      if (current !== null && current !== value) await page.select(list, value);
-    }
+    await page.evaluate((items) => {
+      for (const { listId, value } of items) {
+        const list = document.getElementById(listId);
+        if (list instanceof HTMLSelectElement && list.value !== value) list.value = value;
+      }
+    }, expected);
     await new Promise((resolve) => setTimeout(resolve, SELECTION_SETTLE_MS));
-    const kept = await Promise.all(expected.map(async ({ list, value }) => {
-      const current = await page.$eval(list, (element) => (element as HTMLSelectElement).value).catch(() => '-1');
-      return current === value;
-    }));
-    if (kept.every(Boolean)) {
+    const kept = await page.evaluate((items) => items.every(({ listId, value }) => {
+      const list = document.getElementById(listId);
+      return list instanceof HTMLSelectElement ? list.value === value : value === '-1';
+    }), expected);
+    if (kept) {
       for (const procedure of wanted) logStep(`selected ${procedure.value} "${procedure.label}"`);
       return true;
     }
-    logStep('the portal changed the selection, trying again');
+    logStep('the portal reset the lists, restoring the selection');
   }
   return false;
 }
