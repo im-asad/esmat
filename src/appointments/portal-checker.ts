@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import chromium from '@sparticuz/chromium';
 import puppeteer, { TimeoutError, type Frame, type LaunchOptions, type Page } from 'puppeteer-core';
 import { classifyAppointmentPage, sendAppointmentReviewEmail } from './page-monitor.mjs';
-import { findProcedure, PROCEDURES, type Procedure } from './procedures';
+import { findProcedure, PROCEDURES } from './procedures';
 import { decrypt } from '@/server/crypto';
 import { db } from '@/server/db';
 import { safeBrowserStartupDetail, safeWorkerErrorDetail, safeWorkerErrorReason } from './error-reason';
@@ -12,8 +12,6 @@ import { safeBrowserStartupDetail, safeWorkerErrorDetail, safeWorkerErrorReason 
 export const PORTAL_BASE_URL = process.env.ICP_BASE_URL || 'https://icp.administracionelectronica.gob.es/icpplustieb';
 const TIMEOUT_MS = 25_000;
 const SCRIPTS_WAIT_MS = 10_000;
-const SELECTION_SETTLE_MS = 500;
-const SELECTION_ATTEMPTS = 5;
 const ALERT_GRACE_MS = 1_500;
 // Where the portal lands after choosing Barcelona. Starting here skips the province page.
 const PROCEDURE_PAGE_PATH = '/citar?p=8&locale=es';
@@ -156,80 +154,31 @@ async function requireExpectedPage(page: Page, marker: string) {
   if (!text.includes(normalized(marker))) throw new ReviewRequired('unexpected-portal-page');
 }
 
-async function chooseProcedure(page: Page, procedureLabel: string) {
-  const procedure = findProcedure(procedureLabel);
-  if (!procedure) throw new ReviewRequired('unsupported-procedure');
+/** Choose one option in each procedure group, once, then continue. */
+async function chooseProcedures(page: Page, procedureLabel: string) {
+  if (!findProcedure(procedureLabel)) throw new ReviewRequired('unsupported-procedure');
 
-  // Immigration-office and police procedures are separate lists named tramiteGrupo[n].
-  const listSelector = 'select[id^="tramiteGrupo"], select[id="tramite"]';
-  const listsReady = await page.waitForSelector(listSelector, { visible: true, timeout: TIMEOUT_MS }).catch(() => null);
+  const firstList = `select[id="${PROCEDURES[0].listId}"]`;
+  const listsReady = await page.waitForSelector(firstList, { visible: true, timeout: TIMEOUT_MS }).catch(() => null);
   if (!listsReady) {
     await requireNoAccessCheck(page);
     throw new ReviewRequired('procedure-list-not-found');
   }
   await waitForPageScripts(page);
 
-  const options = await page.$$eval(listSelector, (selects) => selects.flatMap((element) => {
-    const select = element as HTMLSelectElement;
-    return Array.from(select.options)
-      .filter((option) => option.value && option.value !== '-1')
-      .map((option) => ({ listId: select.id, value: option.value, text: (option.textContent ?? '').trim() }));
-  }));
-  const missing = PROCEDURES.filter((item) => !options.some((option) => option.listId === item.listId && option.value === item.value));
-  if (missing.length > 0) {
-    logStep(`not offered: ${missing.map((item) => `${item.value} "${item.label}"`).join(', ')}. The portal lists:\n${options.map((option) => `      - ${option.value} ${option.text}`).join('\n')}`);
-  }
-  if (missing.includes(procedure)) throw new ReviewRequired('procedure-not-offered');
+  // Set both values directly: the lists' change scripts would clear each other's choice.
+  const selected = await page.evaluate((procedures) => procedures.map(({ listId, value }) => {
+    const list = document.getElementById(listId);
+    if (!(list instanceof HTMLSelectElement)) return null;
+    list.value = value;
+    return list.value === value ? (list.selectedOptions[0]?.textContent ?? '').trim() : null;
+  }), PROCEDURES.map(({ listId, value }) => ({ listId, value })));
 
-  // Fill in both lists. If the portal does not accept the pair, continue with the requested procedure alone.
-  if (missing.length === 0) {
-    if (await selectProcedures(page, PROCEDURES)) {
-      try {
-        await clickAndWait(page, '#btnAceptar');
-        return;
-      } catch (error) {
-        if (!(error instanceof ReviewRequired)) throw error;
-        logStep('the portal did not accept both procedures, continuing with the requested one');
-      }
-    } else {
-      logStep('the portal cleared one of the lists, continuing with the requested procedure');
-    }
-  }
-  if (!(await selectProcedures(page, [procedure]))) throw new ReviewRequired('procedure-selection-reset');
+  PROCEDURES.forEach(({ value, label }, index) => {
+    logStep(selected[index] === null ? `not offered: ${value} "${label}"` : `selected ${value} "${selected[index]}"`);
+  });
+  if (selected.includes(null)) throw new ReviewRequired('procedure-not-offered');
   await clickAndWait(page, '#btnAceptar');
-}
-
-/**
- * Choose exactly these procedures and confirm the portal keeps them.
- * Each list's change script clears the other list, so run it once per list and then restore
- * the values without running it again. Re-selecting normally would clear the lists in turn forever.
- */
-async function selectProcedures(page: Page, wanted: readonly Procedure[]) {
-  const expected = PROCEDURES.map((procedure) => ({
-    listId: procedure.listId,
-    value: wanted.includes(procedure) ? procedure.value : '-1',
-  }));
-  for (const procedure of wanted) await page.select(`select[id="${procedure.listId}"]`, procedure.value);
-
-  for (let attempt = 0; attempt < SELECTION_ATTEMPTS; attempt += 1) {
-    await page.evaluate((items) => {
-      for (const { listId, value } of items) {
-        const list = document.getElementById(listId);
-        if (list instanceof HTMLSelectElement && list.value !== value) list.value = value;
-      }
-    }, expected);
-    await new Promise((resolve) => setTimeout(resolve, SELECTION_SETTLE_MS));
-    const kept = await page.evaluate((items) => items.every(({ listId, value }) => {
-      const list = document.getElementById(listId);
-      return list instanceof HTMLSelectElement ? list.value === value : value === '-1';
-    }), expected);
-    if (kept) {
-      for (const procedure of wanted) logStep(`selected ${procedure.value} "${procedure.label}"`);
-      return true;
-    }
-    logStep('the portal reset the lists, restoring the selection');
-  }
-  return false;
 }
 
 async function findLabeledControl(page: Page, pattern: RegExp, tagName: string) {
@@ -384,7 +333,7 @@ export async function checkPortalAppointment(request: CheckRequest): Promise<Che
       // A slow third-party script can hold up loading after the form is already usable.
       .catch((error) => { if (!(error instanceof TimeoutError)) throw error; });
     setPhase('select-procedure');
-    await chooseProcedure(page, request.procedureLabel);
+    await chooseProcedures(page, request.procedureLabel);
 
     setPhase('verify-no-clave-page');
     await requireExpectedPage(page, 'Presentación sin Cl@ve');
